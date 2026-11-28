@@ -1,0 +1,16 @@
+# r8_time plan: PR 486 at its head 43cf222.  m0 = 0079686 (master), f1 =
+# 36458ac (_byteswap_*() made intrinsic for MSVC; same gcc/clang code as
+# m0), f2 = d9adb5c, f3 = 43cf222 (PR head).  Main table: levels 10-12 on
+# whole 2 MiB files.  Other clang runs: level 6, chunked input, and the
+# dense-alphabet files.
+seedbase 51601
+series 3
+timeout 180
+
+group main  ubuntu-24.04     g2 6 16 real 10:0:3:2:plc2 11:0:3:1 12:0:3:1
+group main  ubuntu-24.04     c2 6 16 real 10:0:3:2:plc2 11:0:3:1 12:0:3:1
+group main  ubuntu-24.04-arm g2 2 16 real 10:0:3:2:plc2 11:0:3:1 12:0:3:1
+group main  ubuntu-24.04-arm c2 2 16 real 10:0:3:2:plc2 11:0:3:1 12:0:3:1
+group chunk ubuntu-24.04     c2 2 16 real 6:0:3:2 10:65536:3:2 12:4096:3:1
+group adv   ubuntu-24.04     c2 2 16 adv  10:0:3:1 12:0:3:1
+group adv   ubuntu-24.04-arm c2 1 16 adv  10:0:3:1 12:0:3:1
