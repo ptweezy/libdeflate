@@ -194,7 +194,7 @@ bt_matchfinder_advance_one_byte(struct bt_matchfinder * const mf,
 	s32 cur_node_2;
 #endif
 	const u8 *matchptr;
-	mf_pos_t *pending_lt_ptr, *pending_gt_ptr;
+	mf_pos_t *pending[2];	/* [1]: "less than" side, [0]: "greater than" */
 	u32 best_lt_len, best_gt_len;
 	u32 len, prev_len, start;
 	const u8 *in_base_start, *in_next_start;
@@ -240,12 +240,12 @@ bt_matchfinder_advance_one_byte(struct bt_matchfinder * const mf,
 	cur_node = mf->hash4_tab[hash4];
 	mf->hash4_tab[hash4] = cur_pos;
 
-	pending_lt_ptr = bt_left_child(mf, cur_pos);
-	pending_gt_ptr = bt_right_child(mf, cur_pos);
+	pending[1] = bt_left_child(mf, cur_pos);
+	pending[0] = bt_right_child(mf, cur_pos);
 
 	if (cur_node <= cutoff) {
-		*pending_lt_ptr = MATCHFINDER_INITVAL;
-		*pending_gt_ptr = MATCHFINDER_INITVAL;
+		*pending[1] = MATCHFINDER_INITVAL;
+		*pending[0] = MATCHFINDER_INITVAL;
 		return lz_matchptr;
 	}
 
@@ -351,8 +351,8 @@ bt_matchfinder_advance_one_byte(struct bt_matchfinder * const mf,
 			best_len = MAX(best_len, len);
 		}
 		if (unlikely(len >= nice_len)) {
-			*pending_lt_ptr = left_child;
-			*pending_gt_ptr = right_child;
+			*pending[1] = left_child;
+			*pending[0] = right_child;
 			return lz_matchptr;
 		}
 
@@ -362,9 +362,15 @@ bt_matchfinder_advance_one_byte(struct bt_matchfinder * const mf,
 		 * and continue to its right child; otherwise link it into the
 		 * "greater than" side and continue to its left child.
 		 */
-		*(lt ? pending_lt_ptr : pending_gt_ptr) = cur_node;
-		pending_lt_ptr = lt ? &children[1] : pending_lt_ptr;
-		pending_gt_ptr = lt ? pending_gt_ptr : &children[0];
+#if defined(__GNUC__) && !defined(__clang__)
+		/* gcc turns a store through a selected pointer into a branch */
+		*pending[lt] = cur_node;
+		pending[lt] = &children[lt];
+#else
+		*(lt ? pending[1] : pending[0]) = cur_node;
+		pending[1] = lt ? &children[1] : pending[1];
+		pending[0] = lt ? pending[0] : &children[0];
+#endif
 		best_lt_len = lt ? len : best_lt_len;
 		best_gt_len = lt ? best_gt_len : len;
 		cur_node = next_node;
@@ -375,8 +381,8 @@ bt_matchfinder_advance_one_byte(struct bt_matchfinder * const mf,
 		prev_len = len;
 
 		if (cur_node <= cutoff || !--depth_remaining) {
-			*pending_lt_ptr = MATCHFINDER_INITVAL;
-			*pending_gt_ptr = MATCHFINDER_INITVAL;
+			*pending[1] = MATCHFINDER_INITVAL;
+			*pending[0] = MATCHFINDER_INITVAL;
 			return lz_matchptr;
 		}
 	}
