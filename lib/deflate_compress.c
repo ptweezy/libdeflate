@@ -3532,8 +3532,39 @@ do {									\
 				 */
 				STATIC_ASSERT(FAST_MIN_REMAINING - 1 >= 8);
 				seq8 = 0;
-				if (base + len <= in_end - 8)
+				if (base + len <= in_end - 8) {
+					/*
+					 * (Else gcc makes a second copy of what
+					 * follows for a match of that length)
+					 */
+					fast_sym_t max_len_hidden =
+						DEFLATE_MAX_MATCH_LEN;
+
+					GCC_OPAQUE(max_len_hidden);
 					seq8 = get_unaligned_le64(base + len);
+					/*
+					 * A match of the maximum length usually
+					 * goes on, as in a run of one byte.  Give
+					 * the position after it its candidate:
+					 * one byte back if the bytes there
+					 * repeat, else at this match's distance.
+					 * (A run then costs two bits per match.
+					 * The match's two insertions are skipped:
+					 * they could replace that candidate.)
+					 */
+					if (unlikely(len == max_len_hidden)) {
+						size_t neg = neg0;
+
+						if (seq8 == get_unaligned_le64(
+								base + len - 1))
+							neg = (size_t)0 - 1;
+						c->p.f.hash_tab[FAST_HASH(seq8)] =
+							(size_t)(uintptr_t)(base + len) + neg;
+						c->freqs.litlen[DEFLATE_FIRST_LEN_SYM +
+							deflate_length_slot[len]]++;
+						goto match_tail;
+					}
+				}
 				goto long_tally;
 			far_differs:
 				{
@@ -3572,6 +3603,7 @@ do {									\
 			/* A match inserts the next two positions (from pos1) */
 			c->p.f.hash_tab[h2] = pos1 + 1;
 			c->p.f.hash_tab[h3] = pos1 + 2;
+		match_tail:
 			h0 = FAST_HASH(seq8);
 			h1 = FAST_HASH(seq8 >> 8);
 			put_unaligned_le32(
