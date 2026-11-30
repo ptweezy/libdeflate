@@ -2026,8 +2026,11 @@ __extension__ ({							\
 				    (const int *)(e_), (idx_), ones_, 4); \
 })
 
-/* pshufb masks: at k, move bytes k and up to the start, zero the rest */
-static const u8 deflate_tail_shuffle[16 + 15] = {
+/*
+ * pshufb masks: at k, move bytes k and up to the start, zero the rest.
+ * (Aligned so that no 16-byte load from it crosses a cache line.)
+ */
+static const u8 deflate_tail_shuffle[16 + 15] _aligned_attribute(32) = {
 	0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
 	0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
 	0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
