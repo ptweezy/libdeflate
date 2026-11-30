@@ -1,0 +1,16 @@
+# r8_time plan: patch 7's remaining cost where its writer doesn't run (about
+# -0.2% at 1 KiB with gcc 14 on EPYC 7763 and a Xeon 8573C VM, -0.1% on
+# whole files with gcc 13 on the 7763).  f1 = the series as PR 501 (clean
+# 17:49), f2 = f1 + patch 7 (final, padq), f3 = f2 choosing the writer
+# without a branch, f4 = f1 with only TOK_PAD 16 (a data layout control).
+# Same output for f1-f4.  clang 17 builds the AVX-512 code (18 doesn't).
+seedbase 92001
+series 4
+timeout 90
+ltopts --hash-per-tree
+# Where the remainder was: gcc 14 at 1 KiB (and 4 KiB), gcc 13 on whole
+# files.  Shards land on random CPU models, hence several each.
+group l1s   ubuntu-24.04     g14 5 24 real 1:1024:3:3 1:4096:3:3
+group l1w   ubuntu-24.04     g13 4 24 real 1:0:3:5
+# The writer's path on the Xeons with clang 17 at 1 KiB and 4 KiB.
+group l1s   ubuntu-24.04     c17 3 24 real 1:1024:3:3 1:4096:3:3
