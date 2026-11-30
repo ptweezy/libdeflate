@@ -5427,7 +5427,7 @@ libdeflate_alloc_compressor_ex(int compression_level,
 	c->tok_end = NULL;
 #ifdef deflate_write_tokens_avx2
 	c->tok_avx2 = HAVE_AVX2(get_x86_cpu_features());
-	c->tok_gather = get_x86_cpu_features() & X86_CPU_FEATURE_GATHER;
+	c->tok_gather = 1; /* test only */
 	c->tok_avx512 = false;
 #  ifdef deflate_write_tokens_avx512
 	c->tok_avx512 = c->tok_gather &&
