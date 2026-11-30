@@ -2313,6 +2313,7 @@ deflate_write_tokens_avx512(u32 * const e, const u8 * const tok,
 	__m512i carry = _mm512_castsi128_si512(
 				_mm_cvtsi32_si128((u8)os->bitbuf));
 	const u8 *tok_b;
+#define TOK512_AHEAD 1
 #ifdef TOK512_AHEAD	/* experiment: gather one group ahead, into memory */
 	u32 words[2][32];
 #endif
