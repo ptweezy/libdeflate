@@ -2261,8 +2261,7 @@ deflate_write_tokens_avx2(u32 * const e, const u8 * const tok,
 #define deflate_write_tokens_avx2	deflate_write_tokens_avx2
 
 #if (GCC_PREREQ(8, 1) || CLANG_PREREQ(6, 0, 10000000)) && \
-	!(CLANG_PREREQ(18, 0, 18000000) && !CLANG_PREREQ(19, 0, 19000000)) && \
-	!defined(LIBDEFLATE_ASSEMBLER_DOES_NOT_SUPPORT_AVX512VBMI2)
+	!(CLANG_PREREQ(18, 0, 18000000) && !CLANG_PREREQ(19, 0, 19000000))
 /* A pointer whose target the compiler can't see through */
 #define TOK_OPAQUE_PTR(p_)						\
 __extension__ ({							\
@@ -2310,21 +2309,19 @@ static const volatile u64 deflate_lane_consts[6] = {
 /*
  * The same with AVX-512 (AVX512_VBMI and AVX512_VBMI2 included), for CPUs that
  * gather (see X86_CPU_FEATURE_GATHER), sixteen tokens at a time: their entries
- * are gathered into the scratch words before @e, and four tokens are built in
- * each 128-bit lane as above.  A lane's bits start in the byte where the lane
- * before ends.  That partial byte is copied to the next lane's first byte
- * (vpermb), the whole bytes of the four lanes are packed together
- * (vpcompressb), and one store writes them; the last lane's partial byte waits
- * in 'carry' for the next sixteen.  The bit counts of the lanes are summed, and
- * the positions that follow from them packed, in a general-purpose register,
- * sixteen bits per lane.
+ * are gathered, and four tokens are built in each 128-bit lane as above.  A lane's bits start
+ * in the byte where the lane before ends.  That partial byte is copied to the
+ * next lane's first byte (vpermb), the whole bytes of the four lanes are
+ * packed together (vpcompressb), and one store writes them; the last lane's
+ * partial byte waits in 'carry' for the next sixteen.  The bit counts of the
+ * lanes are summed, and the positions that follow from them packed, in a
+ * general-purpose register, sixteen bits per lane.
  *
  * Sixteen with a token of 31+ bits, or with a lane of no whole byte (which the
  * last ones of a block usually have), are output one token at a time.  The
  * caller leaves 64 bytes after the block, and puts TOK_PAD tokens at @tok_end.
  */
-static _target_attribute("avx512bw,avx512vl,avx512vbmi,avx512vbmi2,"
-			 "bmi,bmi2") void
+static _target_attribute("avx512bw,avx512vl,avx512vbmi,avx512vbmi2,bmi,bmi2") void
 deflate_write_tokens_avx512(u32 * const e, const u8 * const tok,
 			    const u8 * const tok_end,
 			    struct deflate_output_bitstream *os)
@@ -2333,8 +2330,7 @@ deflate_write_tokens_avx512(u32 * const e, const u8 * const tok,
 	const __m512i m24 = _mm512_set1_epi32(0x00FFFFFF);
 	const __m512i m16 = _mm512_set1_epi32((int)TOK_HIDDEN(0x0000FFFF));
 	const __m512i m8 = _mm512_set1_epi32((int)TOK_HIDDEN(0x000000FF));
-	const __m512i lo32 =
-		_mm512_set1_epi64((long long)TOK_HIDDEN(0xFFFFFFFF));
+	const __m512i lo32 = _mm512_set1_epi64((long long)TOK_HIDDEN(0xFFFFFFFF));
 	const __m512i c30 = _mm512_set1_epi32(30);
 	/*
 	 * Byte j is j: 0 to 15 in each lane, plus 16 times the lane.  (Its
@@ -2373,11 +2369,8 @@ deflate_write_tokens_avx512(u32 * const e, const u8 * const tok,
 				_mm_cvtsi32_si128((u8)os->bitbuf));
 	/* The sixteen whose entries are gathered: those output, and 16 more */
 	const u8 *tok_b;
-	/* Two sets of entries, used in turn, in the scratch words before @e */
-	u32 * const words = (u32 *)(((uintptr_t)(e - TOK_SCRATCH) + 63) &
-				    ~(uintptr_t)63);
-
-	STATIC_ASSERT(4 * TOK_SCRATCH >= 2 * 32 * 4 + 63);
+	/* Two sets of entries, used in turn */
+	u32 words[2][32];
 
 	for (tok_b = tok;; tok_b += 16 * 4) {
 		/*
@@ -2387,7 +2380,7 @@ deflate_write_tokens_avx512(u32 * const e, const u8 * const tok,
 		 */
 		if ((uintptr_t)tok_b <= (uintptr_t)tok_end) {
 			const __m512i tg = _mm512_loadu_si512(tok_b);
-			u32 * const wl = words + (((uintptr_t)tok_b >> 1) & 32);
+			u32 * const wl = words[((uintptr_t)tok_b >> 6) & 1];
 
 			_mm512_storeu_si512(wl, TOK_GATHER16(e,
 				_mm512_and_si512(tg, _mm512_set1_epi32(
@@ -2398,7 +2391,7 @@ deflate_write_tokens_avx512(u32 * const e, const u8 * const tok,
 		if (tok_b != tok) {
 			const u8 * const tok_s = tok_b - 16 * 4;
 			const u32 * const ws =
-				words + (((uintptr_t)tok_s >> 1) & 32);
+				words[((uintptr_t)tok_s >> 6) & 1];
 			const __m512i t = _mm512_loadu_si512(tok_s);
 			const __m512i ea = _mm512_loadu_si512(ws);
 			const __m512i eb = _mm512_loadu_si512(ws + 16);
@@ -2417,24 +2410,23 @@ deflate_write_tokens_avx512(u32 * const e, const u8 * const tok,
 				ea, m24, _mm512_sllv_epi32(second, na), 0xEA);
 			const __m512i n = _mm512_add_epi32(
 				na, _mm512_srli_epi32(eb, 24));
-			/* Two tokens per 64-bit element, and their counts */
+			/* Two tokens in each 64-bit element, and their counts */
 			const __m512i q = _mm512_or_si512(
 				_mm512_and_si512(bits, lo32),
 				_mm512_sllv_epi64(_mm512_srli_epi64(bits, 32),
 						  _mm512_and_si512(n, lo32)));
 			const __m512i nq = _mm512_sad_epu8(n, zero);
 			/* Word k: the bit count of lane k */
-			const u64 v = (u64)_mm_cvtsi128_si64(
-				_mm512_castsi512_si128(_mm512_permutexvar_epi8(
-					k_counts, _mm512_add_epi64(nq,
-					_mm512_shuffle_epi32(nq, 0x4E)))));
+			const u64 v = (u64)_mm_cvtsi128_si64(_mm512_castsi512_si128(
+				_mm512_permutexvar_epi8(k_counts,
+					_mm512_add_epi64(nq,
+						_mm512_shuffle_epi32(nq, 0x4E)))));
 			/* Word k: where lane k ends, in bits from pos & ~7 */
-			const u64 ends =
-				(v + (pos & 7)) * deflate_lane_consts[0];
-			/* Word k: where lane k starts in its first byte */
+			const u64 ends = (v + (pos & 7)) * deflate_lane_consts[0];
+			/* Word k: the bit in its first byte where lane k starts */
 			const u64 starts = ((ends << 16) | (pos & 7)) &
 					   deflate_lane_consts[4];
-			/* Word k: lane k's bits, from that byte's start */
+			/* Word k: the bits lane k has, from that byte's start */
 			const u64 widths = starts + v;
 
 			/*
@@ -2449,11 +2441,9 @@ deflate_write_tokens_avx512(u32 * const e, const u8 * const tok,
 				 * index of its partial byte), and its start bit
 				 */
 				const __m512i p = _mm512_castsi128_si512(
-					_mm_cvtsi64_si128((long long)
-						((((widths >> 3) &
-						   deflate_lane_consts[5]) +
-						  deflate_lane_consts[3]) |
-						 (starts << 8))));
+					_mm_cvtsi64_si128((long long)(
+					(((widths >> 3) & deflate_lane_consts[5]) +
+					 deflate_lane_consts[3]) | (starts << 8))));
 				const __m512i idx =
 					_mm512_permutexvar_epi8(k_low, p);
 				const __m512i q1 = _mm512_bsrli_epi128(q, 8);
@@ -2481,8 +2471,8 @@ deflate_write_tokens_avx512(u32 * const e, const u8 * const tok,
 				carry = c;
 				_mm512_storeu_si512(base + (pos >> 3),
 					_mm512_maskz_compress_epi8(
-						_mm512_cmplt_epu8_mask(
-							iota, idx), l));
+						_mm512_cmplt_epu8_mask(iota, idx),
+						l));
 				pos = (pos & ~(size_t)7) + (size_t)(ends >> 48);
 			} else {
 				/* One token at a time */
