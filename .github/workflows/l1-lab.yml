@@ -1,0 +1,116 @@
+name: l1-lab
+# Test-only: the Huffman tree builder lab (scripts/r8_time/btlab.c) with the
+# hosted runners' compilers.  Not for upstream.
+on:
+  push:
+    branches: ['l1-lab*']
+permissions:
+  contents: read
+concurrency:
+  group: l1-lab-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v6
+    - name: Inputs
+      run: bash scripts/r8_time/inputs.sh "$RUNNER_TEMP/r8in"
+    - uses: actions/upload-artifact@v7
+      with:
+        name: r8-inputs
+        path: ${{ runner.temp }}/r8in/real
+        retention-days: 3
+        compression-level: 1
+  lab:
+    needs: prep
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, ubuntu-22.04, macos-15, macos-15-intel]
+        rep: [1, 2, 3]
+        exclude:
+        - {runner: ubuntu-24.04-arm, rep: 3}
+        - {runner: ubuntu-22.04, rep: 2}
+        - {runner: ubuntu-22.04, rep: 3}
+        - {runner: macos-15, rep: 2}
+        - {runner: macos-15, rep: 3}
+        - {runner: macos-15-intel, rep: 2}
+        - {runner: macos-15-intel, rep: 3}
+    name: lab-${{ matrix.runner }}-${{ matrix.rep }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v6
+    - uses: actions/download-artifact@v8
+      with:
+        name: r8-inputs
+        path: ${{ runner.temp }}/r8in/real
+    - name: Lab
+      env:
+        R8_IN: ${{ runner.temp }}/r8in
+        R8_ROOT: ${{ runner.temp }}/btlab
+        LAB_CCS: ${{ startsWith(matrix.runner, 'macos') && 'cc' || (matrix.runner == 'ubuntu-22.04' && 'gcc-9 gcc-10 gcc-11 clang-13 clang-14 clang-15' || 'gcc-12 gcc-13 gcc-14 clang-16 clang-17 clang-18') }}
+      run: bash scripts/r8_time/btlab.sh
+    - uses: actions/upload-artifact@v7
+      if: always()
+      with:
+        name: lab-${{ matrix.runner }}-${{ matrix.rep }}
+        path: ${{ runner.temp }}/btlab/res
+        if-no-files-found: warn
+  lab-msvc:
+    needs: prep
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86, arm64]
+        rep: [1, 2]
+        include:
+          - arch: x64
+            runner: windows-2025
+          - arch: x86
+            runner: windows-2025
+          - arch: arm64
+            runner: windows-11-arm
+        exclude:
+          - {arch: arm64, rep: 2}
+    name: lab-msvc-${{ matrix.arch }}-${{ matrix.rep }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v6
+    - uses: actions/download-artifact@v8
+      with:
+        name: r8-inputs
+        path: ${{ runner.temp }}/r8in/real
+    - name: Build
+      shell: cmd
+      run: call scripts\r8_time\btlab.bat ${{ matrix.arch }} "%RUNNER_TEMP%\btlab"
+    - name: Lab
+      shell: bash
+      run: |
+        IN=$(cygpath -m "$RUNNER_TEMP/r8in")
+        BIN=$(cygpath -m "$RUNNER_TEMP/btlab")
+        mkdir -p res
+        powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name" | tr '\r\n' '  ' > res/cpu.txt
+        cat res/cpu.txt; echo
+        cl_ver=$(grep -m 1 -o 'Version [0-9.]*' "$BIN/btlab.asm" || true)
+        {
+          echo "== MSVC ${{ matrix.arch }} $cl_ver; CPU $(cat res/cpu.txt)"
+          "$BIN/btlab.exe" 30 256,1024,4096,65536 $IN/real/*
+        } | tee res/table.txt
+        cp "$BIN/btlab.asm" res/
+        {
+          echo "### Huffman tree builder lab, MSVC ${{ matrix.arch }}"
+          echo
+          echo '```'
+          cat res/table.txt
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+    - uses: actions/upload-artifact@v7
+      if: always()
+      with:
+        name: lab-msvc-${{ matrix.arch }}-${{ matrix.rep }}
+        path: res
+        if-no-files-found: warn
