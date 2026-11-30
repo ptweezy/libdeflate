@@ -101,7 +101,7 @@
 #define FAST_SOFT_MAX_BLOCK_LENGTH	65535
 
 /* For deflate_compress_fastest(): log2 of the number of hash table buckets */
-#define FAST_HASH_ORDER		13
+#define FAST_HASH_ORDER		14
 
 /*
  * For deflate_compress_fastest(): an input of at most FAST_COPY_MAX bytes is
