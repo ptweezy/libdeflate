@@ -1,0 +1,16 @@
+# r8_time plan: level 1 on arm64 (the hosted Arm runners: Neoverse N2).
+# f1 = the final series after the trim sweep, f2 = f1 + the NEON token
+# writer, f3 = f2 + clang's literal path on arm64 (no barrier on 'c', size_t
+# symbols; gcc's code is unchanged).  Same output for f1-f3, so the hashes
+# are compared across trees except m0 (upstream's level 1).  gcc 13 and
+# clang 18 are the runner image's defaults.
+seedbase 89001
+series 3
+timeout 90
+ltopts --hash-per-tree
+# Whole 2 MiB files.
+group l1a   ubuntu-24.04-arm g2  3 16 real 1:0:3:5
+group l1a   ubuntu-24.04-arm c2  3 16 real 1:0:3:5
+# Blocks of 4 KiB and 1 KiB.
+group l1as  ubuntu-24.04-arm g2  2 16 real 1:1024:3:3 1:4096:3:3
+group l1as  ubuntu-24.04-arm c2  2 16 real 1:1024:3:3 1:4096:3:3
