@@ -2722,14 +2722,16 @@ deflate_flush_block(struct libdeflate_compressor *c,
 		return;
 	}
 #ifdef deflate_write_tokens_avx2
-	/* deflate_write_tokens_avx2() needs 32 bytes of room after the block */
-	c->tok_vector = 0;
-	if (c->tok_avx2) {
+	/*
+	 * deflate_write_tokens_avx2() needs 32 bytes of room after the block,
+	 * deflate_write_tokens_avx512() 64.  (tok_avx512 implies tok_avx2.)
+	 */
+	{
 		const size_t room = (size_t)(os->end - out_next) -
 				    DIV_ROUND_UP(bitcount + best_cost, 8);
 
-		/* (The AVX-512 one needs 64 bytes of room.) */
-		c->tok_vector = (room >= 32) + (c->tok_avx512 && room >= 64);
+		c->tok_vector = (c->tok_avx2 & (room >= 32)) +
+				(c->tok_avx512 & (room >= 64));
 	}
 #endif
 	/*
@@ -5543,7 +5545,7 @@ libdeflate_alloc_compressor_ex(int compression_level,
 		c->tok_avx2 = HAVE_AVX2(features);
 		c->tok_gather = features & X86_CPU_FEATURE_GATHER;
 #  ifdef deflate_write_tokens_avx512
-		c->tok_avx512 = c->tok_gather &&
+		c->tok_avx512 = c->tok_avx2 && c->tok_gather &&
 				(features & X86_CPU_FEATURE_ZMM) &&
 				HAVE_AVX512BW(features) &&
 				HAVE_AVX512VL(features) &&
