@@ -620,7 +620,9 @@ struct libdeflate_compressor {
 	 * to gather, and whether to use it for the block being flushed (a field
 	 * because deflate_flush_block() has no register to spare)
 	 */
-	bool tok_avx2, tok_gather, tok_avx512, tok_vector;
+	bool tok_avx2, tok_gather, tok_avx512;
+	/* 0, or which to use for the block being flushed: 1 AVX2, 2 AVX-512 */
+	u8 tok_vector;
 
 	/* Temporary space for block flushing */
 	union {
@@ -2369,8 +2371,11 @@ deflate_write_tokens_avx512(u32 * const e, const u8 * const tok,
 				_mm_cvtsi32_si128((u8)os->bitbuf));
 	/* The sixteen whose entries are gathered: those output, and 16 more */
 	const u8 *tok_b;
-	/* Two sets of entries, used in turn */
-	u32 words[2][32];
+	/* Two sets of entries, used in turn, in the scratch words before @e */
+	u32 * const words = (u32 *)(((uintptr_t)(e - TOK_SCRATCH) + 63) &
+				    ~(uintptr_t)63);
+
+	STATIC_ASSERT(4 * TOK_SCRATCH >= 2 * 32 * 4 + 63);
 
 	for (tok_b = tok;; tok_b += 16 * 4) {
 		/*
@@ -2380,7 +2385,7 @@ deflate_write_tokens_avx512(u32 * const e, const u8 * const tok,
 		 */
 		if ((uintptr_t)tok_b <= (uintptr_t)tok_end) {
 			const __m512i tg = _mm512_loadu_si512(tok_b);
-			u32 * const wl = words[((uintptr_t)tok_b >> 6) & 1];
+			u32 * const wl = words + (((uintptr_t)tok_b >> 1) & 32);
 
 			_mm512_storeu_si512(wl, TOK_GATHER16(e,
 				_mm512_and_si512(tg, _mm512_set1_epi32(
@@ -2391,7 +2396,7 @@ deflate_write_tokens_avx512(u32 * const e, const u8 * const tok,
 		if (tok_b != tok) {
 			const u8 * const tok_s = tok_b - 16 * 4;
 			const u32 * const ws =
-				words[((uintptr_t)tok_s >> 6) & 1];
+				words + (((uintptr_t)tok_s >> 1) & 32);
 			const __m512i t = _mm512_loadu_si512(tok_s);
 			const __m512i ea = _mm512_loadu_si512(ws);
 			const __m512i eb = _mm512_loadu_si512(ws + 16);
@@ -2715,13 +2720,15 @@ deflate_flush_block(struct libdeflate_compressor *c,
 		return;
 	}
 #ifdef deflate_write_tokens_avx2
-	/*
-	 * deflate_write_tokens_avx2() needs 32 bytes of room after the block,
-	 * deflate_write_tokens_avx512() 64
-	 */
-	c->tok_vector = c->tok_avx2 &&
-			DIV_ROUND_UP(bitcount + best_cost, 8) + 32 +
-			32 * c->tok_avx512 <= (size_t)(os->end - out_next);
+	/* deflate_write_tokens_avx2() needs 32 bytes of room after the block */
+	c->tok_vector = 0;
+	if (c->tok_avx2) {
+		const size_t room = (size_t)(os->end - out_next) -
+				    DIV_ROUND_UP(bitcount + best_cost, 8);
+
+		/* (The AVX-512 one needs 64 bytes of room.) */
+		c->tok_vector = (room >= 32) + (c->tok_avx512 && room >= 64);
+	}
 #endif
 	/*
 	 * Else, now we know that the block fits, so no further bounds checks on
@@ -2893,7 +2900,7 @@ deflate_flush_block(struct libdeflate_compressor *c,
 			os->bitcount = bitcount;
 			os->next = out_next;
 #ifdef deflate_write_tokens_avx512
-			if (c->tok_avx512) {
+			if (c->tok_vector > 1) {
 				deflate_write_tokens_avx512(TOK_TABLE(c), tok,
 							    tok_end, os);
 				return;
