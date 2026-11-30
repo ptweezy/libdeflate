@@ -104,6 +104,16 @@
 #define FAST_HASH_ORDER		14
 
 /*
+ * For deflate_compress_fastest(): an input of at most FAST_COPY_MAX bytes is
+ * compressed from a copy in a buffer of FAST_COPY_BUF bytes, which saves
+ * resetting the hash table.  See deflate_fastest_begin().  For larger inputs
+ * the copy costs more than the reset, and a larger buffer would take more of
+ * the L1 cache from the table.
+ */
+#define FAST_COPY_MAX		1024
+#define FAST_COPY_BUF		8192
+
+/*
  * For deflate_compress_fastest(): after FAST_SKIP_AFTER bytes without a match,
  * only two positions in every FAST_SKIP_LEN + 2 are tried until the next
  * match.  FAST_RUNS_END ends the list of the runs of literals skipped.
@@ -668,6 +678,14 @@ struct libdeflate_compressor {
 			 */
 			u32 runs_head;
 			u8 *runs_link;
+
+			/*
+			 * The copies of small inputs, and where the next one
+			 * goes.  If it doesn't fit there, the hash table is
+			 * reset first.  See deflate_fastest_begin().
+			 */
+			u32 copy_pos;
+			u8 copy_buf[FAST_COPY_BUF];
 
 		} f; /* (f)astest */
 
@@ -3282,6 +3300,64 @@ typedef size_t fast_sym_t;
 #endif
 
 /*
+ * Get ready to compress an input at level 1: return where to compress it from,
+ * with the hash table valid for that place.
+ *
+ * Normally that is the input itself, and every bucket is pointed at its first
+ * byte, so that no candidate precedes it.  For a small input, that reset is
+ * several percent of the work.  So a small input is instead copied to
+ * c->p.f.copy_buf, after the copies of the inputs before it, and each copy is
+ * zeroed once it has been compressed.  A bucket left from an earlier input
+ * then points at four zero bytes, which only four zero bytes match, and those
+ * are looked up in bucket 0 (lz_hash() of 0 is 0).  Bucket 0 and the bucket of
+ * the input's first four bytes get what a reset gives them; no other bucket
+ * could match the first byte.  So the output is the same as after a reset.
+ * The table is reset when the buffer is full, and after an input that isn't
+ * small.
+ */
+static const u8 *
+deflate_fastest_begin(struct libdeflate_compressor *c, const u8 *in,
+		      size_t in_nbytes)
+{
+	u16 * const tab = c->p.f.hash_tab;
+	size_t n;
+
+	STATIC_ASSERT(FAST_COPY_MAX <= FAST_COPY_BUF &&
+		      FAST_COPY_BUF <= DEFLATE_MAX_MATCH_OFFSET);
+	if (in_nbytes <= FAST_COPY_MAX) {
+		const bool fits = c->p.f.copy_pos <= FAST_COPY_BUF - in_nbytes;
+
+		if (!fits)
+			c->p.f.copy_pos = 0;
+		in = memcpy(&c->p.f.copy_buf[c->p.f.copy_pos], in, in_nbytes);
+		c->p.f.copy_pos += in_nbytes;
+		if (fits) {
+			/* (in_nbytes > c->max_passthrough_size, so it is 4+) */
+			tab[0] = (u16)(uintptr_t)in;
+			tab[lz_hash(get_unaligned_le32(in), FAST_HASH_ORDER)] =
+				(u16)(uintptr_t)in;
+			return in;
+		}
+	} else {
+		c->p.f.copy_pos = FAST_COPY_BUF;
+	}
+	/*
+	 * Point every bucket at the first byte: set 8 bytes of the table, then
+	 * keep doubling what's set.  That is as fast as memset(); a loop over
+	 * the buckets isn't.
+	 */
+	STATIC_ASSERT((sizeof(c->p.f.hash_tab) &
+		       (sizeof(c->p.f.hash_tab) - 1)) == 0);
+	for (n = 0; n < 4; n++)
+		tab[n] = (u16)(uintptr_t)in;
+	/* (Unrolling would only add code.) */
+	NO_UNROLL_LOOP
+	for (n = 4 * sizeof(tab[0]); n < sizeof(c->p.f.hash_tab); n *= 2)
+		memcpy((u8 *)tab + n, tab, n);
+	return in;
+}
+
+/*
  * This is a faster variant of deflate_compress_greedy().  It uses its own hash
  * table rather than the hc_matchfinder.  It also skips the block splitting
  * algorithm and just uses fixed length blocks.  c->max_search_depth and
@@ -3291,7 +3367,8 @@ typedef size_t fast_sym_t;
  * gives a distance from 1 to 32768.  So the table never needs rebasing, and a
  * stale candidate is rejected by the byte comparison alone.  The buckets start
  * out pointing at the first byte, so no candidate precedes the input (the first
- * byte itself is always a literal).  Each iteration hashes and compares two
+ * byte itself is always a literal); deflate_fastest_begin() does that, or its
+ * equivalent for a small input.  Each iteration hashes and compares two
  * positions, 8 bytes at a time, so two literals cost one hard-to-predict
  * branch.  A match of 8+ bytes at either position is preferred, and only a
  * match's first 4 positions are inserted.
@@ -3301,9 +3378,10 @@ deflate_compress_fastest(struct libdeflate_compressor * restrict c,
 			 const u8 *in, size_t in_nbytes,
 			 struct deflate_output_bitstream *os)
 {
-	const u8 *in_next = in;
+	/* The input, or its copy if it is small */
+	const u8 * const in_begin = deflate_fastest_begin(c, in, in_nbytes);
+	const u8 *in_next = in_begin;
 	const u8 *in_end = in_next + in_nbytes;
-	u16 * const tab = c->p.f.hash_tab;
 	/*
 	 * Where the stretch without a match began: skipping starts
 	 * FAST_SKIP_AFTER bytes after it.  (Not a pointer: it may be before
@@ -3318,25 +3396,6 @@ deflate_compress_fastest(struct libdeflate_compressor * restrict c,
 	const uintptr_t in_far = (uintptr_t)in_end - (40 + 7 + 8);
 	/* Used only when a block ends, so kept in memory, not in a register */
 	struct deflate_output_bitstream * volatile const os_mem = os;
-
-	/*
-	 * Point every bucket at the first byte: set 8 bytes of the table, then
-	 * keep doubling what's set.  That is as fast as memset(); a loop over
-	 * the buckets isn't.
-	 */
-	{
-		size_t n;
-
-		STATIC_ASSERT((sizeof(c->p.f.hash_tab) &
-			       (sizeof(c->p.f.hash_tab) - 1)) == 0);
-		for (n = 0; n < 4; n++)
-			tab[n] = (u16)(uintptr_t)in;
-		/* (Unrolling would only add code.) */
-		NO_UNROLL_LOOP
-		for (n = 4 * sizeof(tab[0]); n < sizeof(c->p.f.hash_tab);
-		     n *= 2)
-			memcpy((u8 *)tab + n, tab, n);
-	}
 
 	do {
 		/* Starting a new DEFLATE block */
@@ -3364,7 +3423,7 @@ do {									\
 	tok += 4;							\
 } while (0)
 
-		if (in_next == in)
+		if (in_next == in_begin)
 			FAST_LITERAL(*in_next++);
 		if (in_stop == in_end)
 			in_stop = in_end - in_next >= FAST_MIN_REMAINING ?
@@ -3677,6 +3736,11 @@ do {									\
 				     in_next - in_block_begin,
 				     NULL, in_next == in_end);
 	} while (in_next != in_end && !os_mem->overflow);
+
+	/* Zero the input's copy: see deflate_fastest_begin() */
+	if (in_nbytes <= FAST_COPY_MAX)
+		memset(&c->p.f.copy_buf[c->p.f.copy_pos - in_nbytes], 0,
+		       in_nbytes);
 }
 
 /*
@@ -5203,6 +5267,8 @@ libdeflate_alloc_compressor_ex(int compression_level,
 	case 1:
 		c->impl = deflate_compress_fastest;
 		/* max_search_depth and nice_match_length are unused. */
+		/* The hash table isn't valid yet. */
+		c->p.f.copy_pos = FAST_COPY_BUF;
 		break;
 	case 2:
 		c->impl = deflate_compress_greedy;
