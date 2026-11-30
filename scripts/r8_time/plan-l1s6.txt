@@ -1,0 +1,10 @@
+# r8_time plan: the sixth patch alone (f2: level 1's table reset with rep
+# stosq on x86_64) against patches 1-5 (f1), on 2-16 KiB inputs, where the
+# per-call reset of the order-14 table costs most.  Same output.
+seedbase 86001
+series 2
+timeout 90
+ltopts --hash-per-tree
+group l1m   ubuntu-24.04     g2 3 24 real 1:2048:3:3 1:4096:3:3 1:8192:3:3 1:16384:3:3
+group l1m   ubuntu-24.04     c2 3 24 real 1:2048:3:3 1:4096:3:3 1:8192:3:3 1:16384:3:3
+group l1m   ubuntu-24.04-arm g2 1 16 real 1:2048:3:3 1:4096:3:3 1:8192:3:3 1:16384:3:3
