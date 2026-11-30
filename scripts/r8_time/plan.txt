@@ -1,0 +1,14 @@
+# r8_time plan: the level 1 candidate (f2: gather check and small-input
+# path) against the clean patch (f1).  Same output, so the trees' hashes are
+# compared.
+seedbase 84001
+series 2
+timeout 90
+# Whole 2 MiB files.
+group l1    ubuntu-24.04     g2 3 24 real 1:0:3:5
+group l1    ubuntu-24.04     c2 3 24 real 1:0:3:5
+group l1    ubuntu-24.04-arm g2 1 24 real 1:0:3:5
+# Small blocks, down to where the small-input path applies.
+group l1s   ubuntu-24.04     g2 3 24 real 1:333:3:3 1:1024:3:3 1:4096:3:3
+group l1s   ubuntu-24.04     c2 3 24 real 1:333:3:3 1:1024:3:3 1:4096:3:3
+group l1s   ubuntu-24.04-arm g2 1 16 real 1:333:3:3 1:1024:3:3 1:4096:3:3
