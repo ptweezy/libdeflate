@@ -1,0 +1,63 @@
+name: l1-diag
+# Test-only: disassembly and plain-build timing of one commit of the series
+# below HEAD with the hosted runners' compilers (scripts/r8_time/diag.sh).
+# Not for upstream.
+on:
+  push:
+    branches: ['l1-diag*']
+permissions:
+  contents: read
+concurrency:
+  group: l1-diag-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v6
+    - name: Inputs
+      run: bash scripts/r8_time/inputs.sh "$RUNNER_TEMP/r8in"
+    - uses: actions/upload-artifact@v7
+      with:
+        name: r8-inputs
+        path: ${{ runner.temp }}/r8in
+        retention-days: 3
+        compression-level: 1
+  diag:
+    needs: prep
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        f: [1, 3]
+        rep: [1, 2, 3]
+        exclude:
+        - {runner: ubuntu-24.04-arm, rep: 2}
+        - {runner: ubuntu-24.04-arm, rep: 3}
+        - {f: 3, rep: 3}
+    name: diag-f${{ matrix.f }}-${{ matrix.runner }}-${{ matrix.rep }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        fetch-depth: 12
+    - uses: actions/download-artifact@v8
+      with:
+        name: r8-inputs
+        path: ${{ runner.temp }}/r8in
+    - name: Diagnose
+      env:
+        R8_IN: ${{ runner.temp }}/r8in
+        R8_ROOT: ${{ runner.temp }}/diag
+        DIAG_F: ${{ matrix.f }}
+        DIAG_CCS: gcc-12 gcc-13 gcc-14 clang-16 clang-17 clang-18
+        DIAG_CFGS: ${{ matrix.f == 1 && '1:1024 1:4096 6:1024' || '1:0 1:4096' }}
+      run: bash scripts/r8_time/diag.sh
+    - uses: actions/upload-artifact@v7
+      if: always()
+      with:
+        name: diag-f${{ matrix.f }}-${{ matrix.runner }}-${{ matrix.rep }}
+        path: ${{ runner.temp }}/diag/res
+        if-no-files-found: warn
