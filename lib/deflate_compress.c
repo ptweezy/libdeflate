@@ -2261,6 +2261,148 @@ deflate_write_tokens_avx2(u32 * const e, const u8 * const tok,
 
 #endif /* ARCH_X86_64 && (__GNUC__ || __clang__) */
 
+#if defined(ARCH_ARM64) && (defined(__GNUC__) || defined(__clang__)) && \
+	defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#  include <arm_neon.h>
+
+/* tbl indices: at k, move bytes k and up to the start, zero the rest */
+static const u8 deflate_tail_shuffle[16 + 15] = {
+	0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+	0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+	0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+};
+
+/*
+ * Output a block's tokens and end-of-block symbol with NEON, four at a time.
+ * @e is the codeword table.  Each token's bits are assembled in a 32-bit lane,
+ * pairs of lanes are merged into 64 bits, and the two pairs into 128, which
+ * are shifted to their bit position, ORed with the partial byte they start in
+ * (kept in a register, as reading it back from the output would wait for the
+ * previous store) and stored.  Four that don't fit (a token of 32+ bits, or
+ * the first pair plus the shift over 64 bits) are output one at a time.  The
+ * caller leaves 32 bytes of room after the block (each store writes 16) and
+ * puts the end-of-block token and 7 empty tokens at @tok_end.
+ */
+static NOINLINE void
+deflate_write_tokens_neon(u32 * const e, const u8 *tok,
+			  const u8 * const tok_end,
+			  struct deflate_output_bitstream *os, const int gather)
+{
+	u8 * const base = os->next;
+	/* The position in the output, in bits from 'base' */
+	size_t pos = os->bitcount;
+	/* The partial byte that the next four start in; first the pending bits */
+	uint8x16_t tail = vsetq_lane_u8((u8)os->bitbuf, vdupq_n_u8(0), 0);
+	const uint32x4_t m24 = vdupq_n_u32(0x00FFFFFF);
+	const uint32x4_t m16 = vdupq_n_u32(0xFFFF);
+	const uint64x2_t m32 = vdupq_n_u64(0xFFFFFFFF);
+	/* For the second pair's shift: [x, x - 64] */
+	const int64x2_t minus64 = vcombine_s64(vcreate_s64(0),
+					       vcreate_s64((u64)-64));
+
+	(void)gather;
+	for (;; tok += 16) {
+		const u32 t0 = get_unaligned_le32(tok);
+		const u32 t1 = get_unaligned_le32(tok + 4);
+		const u32 t2 = get_unaligned_le32(tok + 8);
+		const u32 t3 = get_unaligned_le32(tok + 12);
+		const uint32x4_t t = vreinterpretq_u32_u8(vld1q_u8(tok));
+		uint32x4_t ea = vld1q_dup_u32(&e[t0 & ((1 << TOK_X_SHIFT) - 1)]);
+		uint32x4_t eb = vld1q_dup_u32(&e[t0 >> TOK_B_SHIFT]);
+		uint32x4_t na, n, bits;
+		uint64x2_t b64, pair, npair;
+		size_t n01, ntot, l0;
+
+		ea = vld1q_lane_u32(&e[t1 & ((1 << TOK_X_SHIFT) - 1)], ea, 1);
+		eb = vld1q_lane_u32(&e[t1 >> TOK_B_SHIFT], eb, 1);
+		ea = vld1q_lane_u32(&e[t2 & ((1 << TOK_X_SHIFT) - 1)], ea, 2);
+		eb = vld1q_lane_u32(&e[t2 >> TOK_B_SHIFT], eb, 2);
+		ea = vld1q_lane_u32(&e[t3 & ((1 << TOK_X_SHIFT) - 1)], ea, 3);
+		eb = vld1q_lane_u32(&e[t3 >> TOK_B_SHIFT], eb, 3);
+
+		/*
+		 * A token's bits: item a's codeword, then item b's, then the
+		 * extra offset bits at b's shift.  (A shift by a vector takes the
+		 * low byte of each lane, so the entries' other bytes don't
+		 * matter there.)
+		 */
+		na = vshrq_n_u32(ea, 24);
+		n = vsraq_n_u32(na, eb, 24);
+		bits = vorrq_u32(vandq_u32(ea, m24),
+			vshlq_u32(vorrq_u32(vandq_u32(eb, m16),
+				vshlq_u32(vshrq_n_u32(vshlq_n_u32(t,
+					32 - TOK_B_SHIFT),
+					32 - (TOK_B_SHIFT - TOK_X_SHIFT)),
+				vreinterpretq_s32_u32(vshrq_n_u32(eb, 16)))),
+			vreinterpretq_s32_u32(na)));
+		/* Two tokens in each 64-bit lane */
+		b64 = vreinterpretq_u64_u32(bits);
+		pair = vorrq_u64(vandq_u64(b64, m32),
+				 vshlq_u64(vshrq_n_u64(b64, 32),
+					   vreinterpretq_s64_u32(n)));
+		npair = vpaddlq_u32(n);
+		n01 = vgetq_lane_u64(npair, 0);
+		ntot = n01 + vgetq_lane_u64(npair, 1);
+		l0 = n01 + (pos & 7);
+		if (likely(vmaxvq_u32(n) < 32 && l0 <= 64)) {
+			/* The four in 128 bits, from the bit position */
+			const uint64x2_t v = vorrq_u64(
+				vshlq_u64(pair, vsetq_lane_s64((s64)(pos & 7),
+						vdupq_n_s64(64), 0)),
+				vshlq_u64(vdupq_laneq_u64(pair, 1),
+					  vaddq_s64(vdupq_n_s64((s64)l0),
+						    minus64)));
+			const uint8x16_t h = vorrq_u8(vreinterpretq_u8_u64(v),
+						      tail);
+			const size_t pa = pos >> 3;
+
+			vst1q_u8(base + pa, h);
+			pos += ntot;
+			/* Next tail: h's last byte */
+			tail = vqtbl1q_u8(h, vld1q_u8(
+				&deflate_tail_shuffle[(pos >> 3) - pa]));
+		} else {
+			/* One at a time */
+			u8 *out = base + (pos >> 3);
+			u64 bitbuf = vgetq_lane_u8(tail, 0);
+			unsigned bitcount = pos & 7;
+			unsigned k;
+
+			NO_UNROLL_LOOP
+			for (k = 0; k < 16; k += 4) {
+				const u32 tk = get_unaligned_le32(tok + k);
+				const u8 * const a = (const u8 *)&e[tk &
+						((1 << TOK_X_SHIFT) - 1)];
+				const u8 * const b = (const u8 *)&e[tk >>
+								    TOK_B_SHIFT];
+
+				bitbuf |= ((u64)TOK_CODEWORD(a) |
+					   ((u64)TOK_CODEWORD16(b) <<
+					    TOK_NBITS(a)) |
+					   ((u64)TOK_EXTRA_BITS(tk) <<
+					    (TOK_NBITS(a) + TOK_XSHIFT(b)))) <<
+					  bitcount;
+				bitcount += TOK_NBITS(a) + TOK_NBITS(b);
+				put_unaligned_le64(bitbuf, out);
+				out += bitcount >> 3;
+				bitbuf >>= bitcount & ~7;
+				bitcount &= 7;
+			}
+			pos = 8 * (size_t)(out - base) + bitcount;
+			tail = vsetq_lane_u8((u8)bitbuf, vdupq_n_u8(0), 0);
+		}
+		/* Were the end-of-block token and the block's end in these? */
+		if (tok_end < tok + 16)
+			break;
+	}
+	/* The bits that are waiting are alone in their output byte. */
+	os->next = base + (pos >> 3);
+	os->bitcount = pos & 7;
+	os->bitbuf = *os->next;
+}
+#  define deflate_write_tokens_avx2	deflate_write_tokens_neon
+#endif /* ARCH_ARM64 && (__GNUC__ || __clang__) && little endian */
+
 /* Write a match to the output buffer. */
 #define WRITE_MATCH(c_, codes_, length_, offset_, offset_slot_)		\
 do {									\
@@ -5249,8 +5391,13 @@ libdeflate_alloc_compressor_ex(int compression_level,
 	c->compression_level = compression_level;
 	c->tok_end = NULL;
 #ifdef deflate_write_tokens_avx2
+#  ifdef ARCH_ARM64
+	c->tok_avx2 = true;
+	c->tok_gather = false;
+#  else
 	c->tok_avx2 = HAVE_AVX2(get_x86_cpu_features());
 	c->tok_gather = get_x86_cpu_features() & X86_CPU_FEATURE_GATHER;
+#  endif
 #endif
 
 	/*
