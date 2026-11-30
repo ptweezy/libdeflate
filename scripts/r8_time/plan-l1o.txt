@@ -1,0 +1,15 @@
+# r8_time plan: level 1's hash table, 2^13 (f1) against 2^14 (f2), on the
+# candidate tree.  The output differs between the two on purpose, hence
+# --hash-per-tree.
+seedbase 83001
+series 2
+timeout 90
+ltopts --hash-per-tree
+# Whole 2 MiB files.  Several x86-64 shards, to land on several CPU models.
+group l1    ubuntu-24.04     g2 4 24 real 1:0:3:5
+group l1    ubuntu-24.04     c2 4 24 real 1:0:3:5
+group l1    ubuntu-24.04-arm g2 1 24 real 1:0:3:5
+# Small blocks.
+group l1s   ubuntu-24.04     g2 3 24 real 1:1024:3:3 1:4096:3:3 1:65536:3:3
+group l1s   ubuntu-24.04     c2 3 24 real 1:1024:3:3 1:4096:3:3 1:65536:3:3
+group l1s   ubuntu-24.04-arm g2 1 16 real 1:1024:3:3 1:4096:3:3 1:65536:3:3
