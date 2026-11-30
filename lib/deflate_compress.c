@@ -2030,6 +2030,13 @@ deflate_write_tokens_avx2(u32 * const e, const u8 * const tok,
 	/* Where the loop ends: when the eight being output have the end */
 	const uintptr_t tok_stop =
 		(uintptr_t)tok_end + (TOK_AHEAD - 1) * 8 * 4;
+	/*
+	 * Where the lookups end, for each way of doing them: the way that isn't
+	 * used ends before it starts, so a CPU that doesn't gather tests
+	 * nothing more than if there were no gathers.
+	 */
+	const uintptr_t lookup_end = gather ? 0 : (uintptr_t)tok_end;
+	const uintptr_t gather_end = gather ? (uintptr_t)tok_end : 0;
 	u8 * const base = os->next;
 	/* The position in the output, in bits from 'base' */
 	size_t pos = os->bitcount;
@@ -2064,33 +2071,30 @@ deflate_write_tokens_avx2(u32 * const e, const u8 * const tok,
 #endif
 	for (;; tok_b += 8 * 4) {
 		/* Nothing is looked up past the eight with the end */
-		if (tok_b <= tok_end) {
+		if ((uintptr_t)tok_b <= lookup_end) {
 			u32 * const wl = TOK_WORDS(tok_b);
+			ptrdiff_t k = -8;
 
-			if (gather) {
-				const __m256i tg = _mm256_loadu_si256(
-						(const __m256i *)tok_b);
+			NO_UNROLL_LOOP
+			do {
+				const u32 t0 = get_unaligned_le32(
+						tok_b + 8 * 4 + 4 * k);
 
-				_mm256_storeu_si256((__m256i *)wl,
-					TOK_GATHER8(e, _mm256_and_si256(tg,
-							_mm256_set1_epi32(
-							(1 << TOK_X_SHIFT) - 1))));
-				_mm256_storeu_si256((__m256i *)(wl + 8),
-					TOK_GATHER8(e, _mm256_srli_epi32(tg,
-							TOK_B_SHIFT)));
-			} else {
-				ptrdiff_t k = -8;
+				wl[8 + k] = e[t0 & ((1 << TOK_X_SHIFT) - 1)];
+				wl[16 + k] = e[t0 >> TOK_B_SHIFT];
+			} while (++k != 0);
+		} else if ((uintptr_t)tok_b <= gather_end) {
+			u32 * const wl = TOK_WORDS(tok_b);
+			const __m256i tg = _mm256_loadu_si256(
+					(const __m256i *)tok_b);
 
-				NO_UNROLL_LOOP
-				do {
-					const u32 t0 = get_unaligned_le32(
-							tok_b + 8 * 4 + 4 * k);
-
-					wl[8 + k] =
-						e[t0 & ((1 << TOK_X_SHIFT) - 1)];
-					wl[16 + k] = e[t0 >> TOK_B_SHIFT];
-				} while (++k != 0);
-			}
+			_mm256_storeu_si256((__m256i *)wl,
+				TOK_GATHER8(e, _mm256_and_si256(tg,
+						_mm256_set1_epi32(
+						(1 << TOK_X_SHIFT) - 1))));
+			_mm256_storeu_si256((__m256i *)(wl + 8),
+				TOK_GATHER8(e, _mm256_srli_epi32(tg,
+						TOK_B_SHIFT)));
 		}
 		if (tok_b >= tok_first) {
 			const u8 * const tok_s = tok_b - TOK_AHEAD * 8 * 4;
