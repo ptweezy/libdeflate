@@ -60,6 +60,8 @@
  * cpu_features.c.
  */
 #define X86_CPU_FEATURE_GATHER		(1 << 12)
+/* AVX512VBMI2 indicates that AVX512_VBMI and AVX512_VBMI2 are both supported. */
+#define X86_CPU_FEATURE_AVX512VBMI2	(1 << 13)
 
 #if defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)
 /* Runtime x86 CPU feature detection is supported. */
@@ -181,6 +183,12 @@ static inline u32 get_x86_cpu_features(void) { return 0; }
 #  define HAVE_AVX512VNNI(features)	1
 #else
 #  define HAVE_AVX512VNNI(features)	((features) & X86_CPU_FEATURE_AVX512VNNI)
+#endif
+
+#if defined(__AVX512VBMI__) && defined(__AVX512VBMI2__)
+#  define HAVE_AVX512VBMI2(features)	1
+#else
+#  define HAVE_AVX512VBMI2(features)	((features) & X86_CPU_FEATURE_AVX512VBMI2)
 #endif
 
 #ifdef __AVXVNNI__
