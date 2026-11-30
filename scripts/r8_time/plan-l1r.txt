@@ -1,0 +1,15 @@
+# r8_time plan: the final level 1 series at hash table order 13 (f1) and the
+# same at order 14 (f2, the one change).  f1 changes level 1's output on
+# purpose and f2 changes it again, so the trees' hashes are compared per tree.
+seedbase 85001
+series 2
+timeout 90
+ltopts --hash-per-tree
+# Whole 2 MiB files.
+group l1    ubuntu-24.04     g2 3 24 real 1:0:3:5
+group l1    ubuntu-24.04     c2 3 24 real 1:0:3:5
+group l1    ubuntu-24.04-arm g2 1 24 real 1:0:3:5
+# Small and mid-size blocks (the per-call table reset is larger at order 14).
+group l1s   ubuntu-24.04     g2 3 24 real 1:1024:3:3 1:4096:3:3 1:16384:3:3
+group l1s   ubuntu-24.04     c2 3 24 real 1:1024:3:3 1:4096:3:3 1:16384:3:3
+group l1s   ubuntu-24.04-arm g2 1 16 real 1:1024:3:3 1:4096:3:3 1:16384:3:3

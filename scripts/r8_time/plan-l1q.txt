@@ -1,0 +1,19 @@
+# r8_time plan: two fixes on the clean patch.  f1 = the clean patch; f2 = a
+# match of the maximum length gives the next position its candidate (level
+# 1's output changes on purpose, hence --hash-per-tree); f3 = static blocks
+# fill the codeword table only for the symbols the block uses (same output).
+seedbase 85001
+series 3
+timeout 90
+# Other levels: the output of all four trees must be the same.
+group other ubuntu-24.04     g2 1 16 real 6:0:3:2 6:64:2:2
+group other ubuntu-24.04     c2 1 16 real 6:0:3:2 6:64:2:2
+ltopts --hash-per-tree
+# Level 1 on whole 2 MiB files.
+group l1    ubuntu-24.04     g2 4 24 real 1:0:3:5
+group l1    ubuntu-24.04     c2 4 24 real 1:0:3:5
+group l1    ubuntu-24.04-arm g2 1 24 real 1:0:3:5
+# Level 1 on small blocks, down to 64 bytes.
+group l1s   ubuntu-24.04     g2 3 24 real 1:64:2:2 1:1024:3:3 1:4096:3:3
+group l1s   ubuntu-24.04     c2 3 24 real 1:64:2:2 1:1024:3:3 1:4096:3:3
+group l1s   ubuntu-24.04-arm g2 1 16 real 1:64:2:2 1:1024:3:3 1:4096:3:3
