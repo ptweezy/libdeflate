@@ -1,0 +1,28 @@
+# r8_time plan: the level 1 series on its base ("combined": master d956123
+# with PRs 486 and 488 merged).  m0 = the base; f1 = Huffman codes built
+# faster (every level, same output); f2 = the new level 1 compressor (level
+# 1's output changes on purpose, hence --hash-per-tree for the level 1
+# groups); f3 = gathers in the level 1 writer on Intel CPUs with AVX-VNNI
+# (which the hosted runners are unlikely to be, so f3/f2 should be ~0).
+seedbase 81001
+series 3
+timeout 90
+
+# Other levels first, with the output of all four trees checked to be the
+# same: only f1 touches them.
+group other ubuntu-24.04     g2 2 16 real 6:0:3:2 9:0:2:1
+group other ubuntu-24.04     c2 2 16 real 6:0:3:2 9:0:2:1
+group other ubuntu-24.04-arm g2 1 16 real 6:0:3:2 9:0:2:1
+
+ltopts --hash-per-tree
+# Level 1 on whole 2 MiB files.  More x86-64 shards, to land on more CPU
+# models; agg.py also reports every model separately.
+group l1    ubuntu-24.04     g2 4 24 real 1:0:3:5
+group l1    ubuntu-24.04     c2 4 24 real 1:0:3:5
+group l1    ubuntu-24.04-arm g2 2 24 real 1:0:3:5
+group l1    ubuntu-24.04-arm c2 2 24 real 1:0:3:5
+# Level 1 on small blocks.
+group l1s   ubuntu-24.04     g2 2 16 real 1:1024:3:3 1:4096:3:3 1:65536:3:3
+group l1s   ubuntu-24.04     c2 2 16 real 1:1024:3:3 1:4096:3:3 1:65536:3:3
+group l1s   ubuntu-24.04-arm g2 1 16 real 1:1024:3:3 1:4096:3:3 1:65536:3:3
+group l1s   ubuntu-24.04-arm c2 1 16 real 1:1024:3:3 1:4096:3:3 1:65536:3:3
