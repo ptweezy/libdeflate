@@ -1,0 +1,66 @@
+name: l1-diag
+# Test-only: disassembly and plain-build timing of one commit of the series
+# below HEAD with the hosted runners' compilers (scripts/r8_time/diag.sh).
+# Not for upstream.
+on:
+  push:
+    branches: ['l1-diag*']
+permissions:
+  contents: read
+env:
+  # the commit of the series that the 32-bit job times: its head
+  DIAG32_F: 2
+concurrency:
+  group: l1-diag-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v6
+    - name: Inputs
+      run: bash scripts/r8_time/inputs.sh "$RUNNER_TEMP/r8in"
+    - uses: actions/upload-artifact@v7
+      with:
+        name: r8-inputs
+        path: ${{ runner.temp }}/r8in
+        retention-days: 3
+        compression-level: 1
+  # 32-bit x86 (-m32) plain builds: upstream master ff712dd (m0 = HEAD~14)
+  # against PR 501's head (new = HEAD~1), where ISA-L doesn't build
+  step:
+    needs: prep
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04]
+        f: [6]
+        rep: [1, 2, 3, 4, 5, 6]
+    name: step-f${{ matrix.f }}-${{ matrix.rep }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        fetch-depth: 20
+    - uses: actions/download-artifact@v8
+      with:
+        name: r8-inputs
+        path: ${{ runner.temp }}/r8in
+    - name: Diagnose
+      env:
+        R8_IN: ${{ runner.temp }}/r8in
+        R8_ROOT: ${{ runner.temp }}/diag
+        DIAG_F: ${{ matrix.f }}
+        DIAG_TREES: 'm0:14 new:1'
+        DIAG_NOCMOV: 0
+        DIAG_CCS: gcc-13-m32 clang-18-m32
+        DIAG_CFGS: '1:0 1:4096 1:1024 1:64'
+      run: bash scripts/r8_time/diag.sh
+    - uses: actions/upload-artifact@v7
+      if: always()
+      with:
+        name: diag-step-f${{ matrix.f }}-${{ matrix.rep }}
+        path: ${{ runner.temp }}/diag/res
+        if-no-files-found: warn
