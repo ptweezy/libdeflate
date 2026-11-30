@@ -1,0 +1,9 @@
+# r8_time smoke test of the level 1 series (see plan-l1.txt): 3 small
+# shards, a few minutes.
+seedbase 1
+series 2
+timeout 30
+group smoko ubuntu-24.04     c2 1 4 real 6:0:1:1
+ltopts --hash-per-tree
+group smoke ubuntu-24.04     g2 1 4 real 1:0:2:3 1:4096:1:2
+group smoke ubuntu-24.04-arm c2 1 4 real 1:0:2:3 1:4096:1:2
