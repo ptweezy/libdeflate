@@ -3475,7 +3475,17 @@ do {									\
 			 * wait for the match length.
 			 */
 			len = n >> 3;
+#if SIZE_MAX > 0xFFFFFFFF
 			seq8 = get_unaligned_le64(base + 4) >> (n & 24);
+#else
+			/*
+			 * (32-bit targets shift 64 bits by a variable count
+			 * slowly, some with a call, and gain nothing from an
+			 * address that doesn't wait.)
+			 */
+			STATIC_ASSERT(FAST_MIN_REMAINING >= 1 + 7 + 8);
+			seq8 = get_unaligned_le64(base + len);
+#endif
 			/* Lengths 3 to 10 have a symbol each */
 			STATIC_ASSERT(DEFLATE_MIN_MATCH_LEN == 3);
 			c->freqs.litlen[DEFLATE_FIRST_LEN_SYM - 3 + len]++;
@@ -3550,6 +3560,7 @@ do {									\
 					 * that differs, or the one 4 bytes on.
 					 */
 					const unsigned diff_bit = bsf64(x);
+#if SIZE_MAX > 0xFFFFFFFF
 					const u64 w0 = get_unaligned_le64(
 						base + len);
 					const u64 w4 = get_unaligned_le64(
@@ -3569,6 +3580,11 @@ do {									\
 					       (diff_bit & 24);
 #endif
 					len += diff_bit >> 3;
+#else
+					/* (See the short match.) */
+					len += diff_bit >> 3;
+					seq8 = get_unaligned_le64(base + len);
+#endif
 				}
 			}
 		long_tally:
