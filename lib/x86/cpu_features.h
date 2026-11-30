@@ -61,7 +61,7 @@
  * "Downfall" mitigation makes gathers slow; on AMD's they are microcoded.)
  */
 #define X86_CPU_FEATURE_GATHER		(1 << 12)
-/* AVX512VBMI2 indicates that AVX512_VBMI and AVX512_VBMI2 are both supported. */
+/* AVX512VBMI2 indicates that AVX512_VBMI and AVX512_VBMI2 are supported. */
 #define X86_CPU_FEATURE_AVX512VBMI2	(1 << 13)
 
 #if defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)
