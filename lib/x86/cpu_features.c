@@ -85,6 +85,7 @@ static const struct cpu_feature x86_cpu_feature_table[] = {
 	{X86_CPU_FEATURE_AVX512VNNI,	"avx512_vnni"},
 	{X86_CPU_FEATURE_AVXVNNI,	"avx_vnni"},
 	{X86_CPU_FEATURE_MLSD,		"mlsd"},
+	{X86_CPU_FEATURE_GATHER,	"gather"},
 };
 
 LIBDEFLATE_ATOMIC(u32) libdeflate_x86_cpu_features = 0;
@@ -152,6 +153,23 @@ allow_mlsd(const u32 manufacturer[3], u32 family, u32 model)
 			(model - 0x10 < 0x10 || model - 0x60 < 0x50));
 	return memcmp(manufacturer, "GenuineIntel", 12) == 0 &&
 	       family == 6 && (model == 0xad || model == 0xcf);
+}
+
+/*
+ * Use gathers on the CPUs where they are fast: Intel's from Alder Lake and
+ * Sapphire Rapids on.  Those are the first with AVX-VNNI, which identifies
+ * them; but a virtual machine can hide AVX-VNNI, so Sapphire Rapids and
+ * Emerald Rapids are also recognized by model.  (On earlier Intel CPUs the
+ * "Downfall" mitigation makes gathers slow; on AMD's they are microcoded.)
+ */
+static inline bool
+allow_gather(const u32 manufacturer[3], u32 family, u32 model, bool avx_vnni)
+{
+#ifdef TEST_SUPPORT__DO_NOT_USE
+	return true;
+#endif
+	return memcmp(manufacturer, "GenuineIntel", 12) == 0 &&
+	       (avx_vnni || (family == 6 && (model == 0x8f || model == 0xcf)));
 }
 
 /* Initialize libdeflate_x86_cpu_features. */
@@ -245,6 +263,10 @@ void libdeflate_init_x86_cpu_features(void)
 	cpuid(7, 1, &a, &b, &c, &d);
 	if ((a & (1 << 4)) && ((xcr0 & 0x6) == 0x6))
 		features |= X86_CPU_FEATURE_AVXVNNI;
+	if ((features & X86_CPU_FEATURE_AVX2) &&
+	    allow_gather(manufacturer, family, model,
+			 (features & X86_CPU_FEATURE_AVXVNNI) != 0))
+		features |= X86_CPU_FEATURE_GATHER;
 
 out:
 	disable_cpu_features_for_testing(&features, x86_cpu_feature_table,
