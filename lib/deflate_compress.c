@@ -145,13 +145,13 @@
  * For deflate_write_tokens_avx2(): its lookups run TOK_AHEAD groups of 8 tokens
  * ahead, into TOK_AREAS sets of 16 words used in turn (a power of 2 greater
  * than TOK_AHEAD).  TOK_SCRATCH words before the table hold those sets and 24
- * more.  TOK_PAD tokens follow a block's last: the end-of-block symbol and 7
- * empty ones.
+ * more.  TOK_PAD tokens follow a block's last: the end-of-block symbol and
+ * empty ones (deflate_write_tokens_avx512() does sixteen at a time).
  */
 #define TOK_AHEAD	2
 #define TOK_AREAS	4
 #define TOK_SCRATCH	(16 * TOK_AREAS + 24)
-#define TOK_PAD		8
+#define TOK_PAD		16
 
 /* The most tokens a block can need: about one per 2 bytes, plus slack */
 #define FAST_TOKENS_MAX	((FAST_SOFT_MAX_BLOCK_LENGTH + MIN_BLOCK_LENGTH + \
@@ -620,7 +620,9 @@ struct libdeflate_compressor {
 	 * to gather, and whether to use it for the block being flushed (a field
 	 * because deflate_flush_block() has no register to spare)
 	 */
-	bool tok_avx2, tok_gather, tok_vector;
+	bool tok_avx2, tok_gather, tok_avx512;
+	/* 0, or which to use for the block being flushed: 1 AVX2, 2 AVX-512 */
+	u8 tok_vector;
 
 	/* Temporary space for block flushing */
 	union {
@@ -2260,6 +2262,266 @@ deflate_write_tokens_avx2(u32 * const e, const u8 * const tok,
 }
 #define deflate_write_tokens_avx2	deflate_write_tokens_avx2
 
+#if (GCC_PREREQ(8, 1) || CLANG_PREREQ(6, 0, 10000000)) && \
+	!(CLANG_PREREQ(18, 0, 18000000) && !CLANG_PREREQ(19, 0, 19000000))
+/* A pointer whose target the compiler can't see through */
+#define TOK_OPAQUE_PTR(p_)						\
+__extension__ ({							\
+	const void *p__ = (p_);						\
+									\
+	__asm__("" : "+r" (p__));					\
+	p__;								\
+})
+
+/*
+ * A constant whose value clang can't see: it broadcasts that from a register,
+ * where it would store the whole vector made from a visible one (64 bytes).
+ */
+#ifdef __clang__
+#  define TOK_HIDDEN(v_)						\
+__extension__ ({							\
+	u64 v__ = (v_);							\
+									\
+	__asm__("" : "+r" (v__));					\
+	v__;								\
+})
+#else
+#  define TOK_HIDDEN(v_)	(v_)
+#endif
+
+/* Merges into a zero, as TOK_GATHER8() does, for the same reason */
+#define TOK_GATHER16(e_, idx_)						\
+__extension__ ({							\
+	__mmask16 ones_ = 0xFFFF;					\
+									\
+	__asm__("" : "+Yk" (ones_));					\
+	_mm512_mask_i32gather_epi32(_mm512_setzero_si512(), ones_,	\
+				    (idx_), (e_), 4);			\
+})
+
+/*
+ * 64-bit constants with a 16-bit field per 128-bit lane, read from memory each
+ * time (hence volatile): compilers run out of registers for them otherwise.
+ */
+static const volatile u64 deflate_lane_consts[6] = {
+	0x0001000100010001,	/* to sum the fields below each one */
+	0x0078007800780078,	/* 128 minus 8 */
+	0x0080008000800080,
+	0x0030002000100000,	/* 16 times the lane */
+	0x0007000700070007,
+	0x1FFF1FFF1FFF1FFF,	/* a field's bits after a shift by 3 */
+};
+
+/*
+ * The same with AVX-512 (AVX512_VBMI and AVX512_VBMI2 included), for CPUs that
+ * gather (see X86_CPU_FEATURE_GATHER), sixteen tokens at a time: their entries
+ * are gathered, and four tokens are built in each 128-bit lane as above.  A lane's bits start
+ * in the byte where the lane before ends.  That partial byte is copied to the
+ * next lane's first byte (vpermb), the whole bytes of the four lanes are
+ * packed together (vpcompressb), and one store writes them; the last lane's
+ * partial byte waits in 'carry' for the next sixteen.  The bit counts of the
+ * lanes are summed, and the positions that follow from them packed, in a
+ * general-purpose register, sixteen bits per lane.
+ *
+ * Sixteen with a token of 31+ bits, or with a lane of no whole byte (which the
+ * last ones of a block usually have), are output one token at a time.  The
+ * caller leaves 64 bytes after the block, and puts TOK_PAD tokens at @tok_end.
+ */
+static _target_attribute("avx512bw,avx512vl,avx512vbmi,avx512vbmi2,bmi,bmi2") void
+deflate_write_tokens_avx512(u32 * const e, const u8 * const tok,
+			    const u8 * const tok_end,
+			    struct deflate_output_bitstream *os)
+{
+	const __m512i zero = _mm512_setzero_si512();
+	const __m512i m24 = _mm512_set1_epi32(0x00FFFFFF);
+	const __m512i m16 = _mm512_set1_epi32((int)TOK_HIDDEN(0x0000FFFF));
+	const __m512i m8 = _mm512_set1_epi32((int)TOK_HIDDEN(0x000000FF));
+	const __m512i lo32 = _mm512_set1_epi64((long long)TOK_HIDDEN(0xFFFFFFFF));
+	const __m512i c30 = _mm512_set1_epi32(30);
+	/*
+	 * Byte j is j: 0 to 15 in each lane, plus 16 times the lane.  (Its
+	 * source is hidden from the compiler, or each vector made from it
+	 * becomes a 64-byte constant.)
+	 */
+	const __m512i iota = _mm512_or_si512(
+		_mm512_broadcast_i32x4(_mm_loadu_si128(
+				(const __m128i *)TOK_OPAQUE_PTR(
+					deflate_tail_shuffle))),
+		_mm512_shuffle_epi8(_mm512_cvtepu8_epi64(
+				_mm_cvtsi64_si128((long long)TOK_HIDDEN(
+					0x3030202010100000))), zero));
+	/*
+	 * vpermb indices.  For the lanes' bit counts: byte 0 of lane k to byte
+	 * 2k, and a zero byte after it.  For what comes back, a word per lane:
+	 * the low byte of word k to every byte of lane k; its high byte,
+	 * likewise.
+	 */
+	const __m512i k_counts = _mm512_or_si512(
+		_mm512_and_si512(_mm512_slli_epi16(iota, 3),
+				 _mm512_set1_epi16(0x00F0)),
+		_mm512_set1_epi32((int)TOK_HIDDEN(0x01000100)));
+	const __m512i k_low = _mm512_and_si512(_mm512_srli_epi16(iota, 3),
+					       _mm512_set1_epi8(6));
+	const __m512i k_high = _mm512_or_si512(k_low, _mm512_set1_epi8(1));
+	/* All ones in the first byte of lanes 1 to 3, and of lane 0 */
+	const __m512i first123 = _mm512_maskz_set1_epi8(
+		(__mmask64)TOK_HIDDEN(0x0001000100010000), -1);
+	const __m512i first0 = _mm512_maskz_set1_epi8(1, -1);
+	u8 * const base = os->next;
+	/* The position in the output, in bits from 'base' */
+	size_t pos = os->bitcount;
+	/* Byte 0: the partial output byte that the next sixteen start in */
+	__m512i carry = _mm512_castsi128_si512(
+				_mm_cvtsi32_si128((u8)os->bitbuf));
+	/* The sixteen whose entries are gathered: those output, and 16 more */
+	const u8 *tok_b;
+	/* Two sets of entries, used in turn */
+	u32 words[2][32];
+
+	for (tok_b = tok;; tok_b += 16 * 4) {
+		/*
+		 * Gathered one group ahead, through memory: the gathers'
+		 * latency then delays nothing.  Nothing is gathered past the
+		 * sixteen with the end.
+		 */
+		if ((uintptr_t)tok_b <= (uintptr_t)tok_end) {
+			const __m512i tg = _mm512_loadu_si512(tok_b);
+			u32 * const wl = words[((uintptr_t)tok_b >> 6) & 1];
+
+			_mm512_storeu_si512(wl, TOK_GATHER16(e,
+				_mm512_and_si512(tg, _mm512_set1_epi32(
+					(1 << TOK_X_SHIFT) - 1))));
+			_mm512_storeu_si512(wl + 16, TOK_GATHER16(e,
+				_mm512_srli_epi32(tg, TOK_B_SHIFT)));
+		}
+		if (tok_b != tok) {
+			const u8 * const tok_s = tok_b - 16 * 4;
+			const u32 * const ws =
+				words[((uintptr_t)tok_s >> 6) & 1];
+			const __m512i t = _mm512_loadu_si512(tok_s);
+			const __m512i ea = _mm512_loadu_si512(ws);
+			const __m512i eb = _mm512_loadu_si512(ws + 16);
+			/* The extra offset bits of each token */
+			const __m512i x = _mm512_srli_epi32(
+				_mm512_slli_epi32(t, 32 - TOK_B_SHIFT),
+				32 - (TOK_B_SHIFT - TOK_X_SHIFT));
+			const __m512i na = _mm512_srli_epi32(ea, 24);
+			/* The second item's codeword and extra bits */
+			const __m512i second = _mm512_or_si512(
+				_mm512_and_si512(eb, m16),
+				_mm512_sllv_epi32(x, _mm512_and_si512(
+					_mm512_srli_epi32(eb, 16), m8)));
+			/* The bits and the bit count of each token */
+			const __m512i bits = _mm512_ternarylogic_epi32(
+				ea, m24, _mm512_sllv_epi32(second, na), 0xEA);
+			const __m512i n = _mm512_add_epi32(
+				na, _mm512_srli_epi32(eb, 24));
+			/* Two tokens in each 64-bit element, and their counts */
+			const __m512i q = _mm512_or_si512(
+				_mm512_and_si512(bits, lo32),
+				_mm512_sllv_epi64(_mm512_srli_epi64(bits, 32),
+						  _mm512_and_si512(n, lo32)));
+			const __m512i nq = _mm512_sad_epu8(n, zero);
+			/* Word k: the bit count of lane k */
+			const u64 v = (u64)_mm_cvtsi128_si64(_mm512_castsi512_si128(
+				_mm512_permutexvar_epi8(k_counts,
+					_mm512_add_epi64(nq,
+						_mm512_shuffle_epi32(nq, 0x4E)))));
+			/* Word k: where lane k ends, in bits from pos & ~7 */
+			const u64 ends = (v + (pos & 7)) * deflate_lane_consts[0];
+			/* Word k: the bit in its first byte where lane k starts */
+			const u64 starts = ((ends << 16) | (pos & 7)) &
+					   deflate_lane_consts[4];
+			/* Word k: the bits lane k has, from that byte's start */
+			const u64 widths = starts + v;
+
+			/*
+			 * (With every token under 31 bits, no lane has more
+			 * than 127: its partial byte is one of its own.)
+			 */
+			if (likely(_mm512_cmpgt_epi32_mask(n, c30) == 0 &&
+				   (~(widths + deflate_lane_consts[1]) &
+				    deflate_lane_consts[2]) == 0)) {
+				/*
+				 * Word k: 16k + the whole bytes of lane k (the
+				 * index of its partial byte), and its start bit
+				 */
+				const __m512i p = _mm512_castsi128_si512(
+					_mm_cvtsi64_si128((long long)(
+					(((widths >> 3) & deflate_lane_consts[5]) +
+					 deflate_lane_consts[3]) | (starts << 8))));
+				const __m512i idx =
+					_mm512_permutexvar_epi8(k_low, p);
+				const __m512i q1 = _mm512_bsrli_epi128(q, 8);
+				/* Four tokens in each lane */
+				__m512i l = _mm512_unpacklo_epi64(
+					_mm512_or_si512(q,
+						_mm512_sllv_epi64(q1, nq)),
+					_mm512_shldv_epi64(zero, q1, nq));
+				__m512i c;
+
+				/* ... shifted to the lane's start bit */
+				l = _mm512_shldv_epi64(l,
+					_mm512_bslli_epi128(l, 8),
+					_mm512_permutexvar_epi8(k_high, p));
+				/*
+				 * The partial byte of each lane, to the first
+				 * byte of the next; the last one's, to byte 0
+				 */
+				c = _mm512_permutexvar_epi8(
+					_mm512_alignr_epi64(idx, idx, 6), l);
+				l = _mm512_ternarylogic_epi64(l, c, first123,
+							      0xF8);
+				l = _mm512_ternarylogic_epi64(l, carry, first0,
+							      0xF8);
+				carry = c;
+				_mm512_storeu_si512(base + (pos >> 3),
+					_mm512_maskz_compress_epi8(
+						_mm512_cmplt_epu8_mask(iota, idx),
+						l));
+				pos = (pos & ~(size_t)7) + (size_t)(ends >> 48);
+			} else {
+				/* One token at a time */
+				u64 buf = (u8)_mm_cvtsi128_si32(
+						_mm512_castsi512_si128(carry));
+				unsigned count = pos & 7;
+				u8 *out = base + (pos >> 3);
+				unsigned k;
+
+				NO_UNROLL_LOOP
+				for (k = 0; k < 16; k++) {
+					const u32 t0 = get_unaligned_le32(
+							tok_s + 4 * k);
+					const u32 a = ws[k], b = ws[16 + k];
+					const unsigned an = a >> 24;
+
+					buf |= ((u64)(a & 0xFFFFFF) |
+						((u64)(b & 0xFFFF) << an) |
+						((u64)TOK_EXTRA_BITS(t0) <<
+						 (an + ((b >> 16) & 0xFF)))) <<
+					       count;
+					count += an + (b >> 24);
+					put_unaligned_le64(buf, out);
+					out += count >> 3;
+					buf >>= count & ~7;
+					count &= 7;
+				}
+				pos = (size_t)(out - base) * 8 + count;
+				carry = _mm512_castsi128_si512(
+						_mm_cvtsi32_si128((int)buf));
+			}
+			/* Was the end of the block in those sixteen? */
+			if ((uintptr_t)tok_s + 16 * 4 > (uintptr_t)tok_end)
+				break;
+		}
+	}
+	os->next = base + (pos >> 3);
+	os->bitcount = pos & 7;
+	os->bitbuf = (u8)_mm_cvtsi128_si32(_mm512_castsi512_si128(carry));
+}
+#define deflate_write_tokens_avx512	deflate_write_tokens_avx512
+#endif /* compilers with AVX512_VBMI2 */
+
 #endif /* ARCH_X86_64 && (__GNUC__ || __clang__) */
 
 /* Write a match to the output buffer. */
@@ -2460,9 +2722,14 @@ deflate_flush_block(struct libdeflate_compressor *c,
 	}
 #ifdef deflate_write_tokens_avx2
 	/* deflate_write_tokens_avx2() needs 32 bytes of room after the block */
-	c->tok_vector = c->tok_avx2 &&
-			DIV_ROUND_UP(bitcount + best_cost, 8) + 32 <=
-			(size_t)(os->end - out_next);
+	c->tok_vector = 0;
+	if (c->tok_avx2) {
+		const size_t room = (size_t)(os->end - out_next) -
+				    DIV_ROUND_UP(bitcount + best_cost, 8);
+
+		/* (The AVX-512 one needs 64 bytes of room.) */
+		c->tok_vector = (room >= 32) + (c->tok_avx512 && room >= 64);
+	}
 #endif
 	/*
 	 * Else, now we know that the block fits, so no further bounds checks on
@@ -2627,12 +2894,19 @@ deflate_flush_block(struct libdeflate_compressor *c,
 				codes->lens.litlen[DEFLATE_END_OF_BLOCK], 0);
 			put_unaligned_le32(TOK_ONE(TOK_EOB), tok_end);
 			NO_UNROLL_LOOP
-			for (i = 1; i < 8; i++)
+			for (i = 1; i < TOK_PAD; i++)
 				put_unaligned_le32(TOK_ONE(TOK_NONE),
 						   tok_end + 4 * i);
 			os->bitbuf = bitbuf;
 			os->bitcount = bitcount;
 			os->next = out_next;
+#ifdef deflate_write_tokens_avx512
+			if (c->tok_vector > 1) {
+				deflate_write_tokens_avx512(TOK_TABLE(c), tok,
+							    tok_end, os);
+				return;
+			}
+#endif
 			deflate_write_tokens_avx2(TOK_TABLE(c), tok, tok_end,
 						  os, c->tok_gather);
 			return;
@@ -5262,6 +5536,14 @@ libdeflate_alloc_compressor_ex(int compression_level,
 #ifdef deflate_write_tokens_avx2
 	c->tok_avx2 = HAVE_AVX2(get_x86_cpu_features());
 	c->tok_gather = get_x86_cpu_features() & X86_CPU_FEATURE_GATHER;
+	c->tok_avx512 = false;
+#  ifdef deflate_write_tokens_avx512
+	c->tok_avx512 = c->tok_gather &&
+			(get_x86_cpu_features() & X86_CPU_FEATURE_ZMM) &&
+			HAVE_AVX512BW(get_x86_cpu_features()) &&
+			HAVE_AVX512VL(get_x86_cpu_features()) &&
+			HAVE_AVX512VBMI2(get_x86_cpu_features());
+#  endif
 #endif
 
 	/*
