@@ -1951,13 +1951,16 @@ deflate_set_tok_entry(u32 *e, u32 codeword, unsigned nbits, unsigned xshift)
 /*
  * To make it faster to output matches, compute the "full" match length
  * codewords, i.e. the concatenation of the litlen codeword and the extra bits
- * for each possible match length.
+ * for each possible match length.  @used lists the symbols the block uses: it
+ * is the block's dynamic codes even when @codes is the static codes, which use
+ * every symbol.
  */
 static void
 deflate_compute_full_len_codewords(struct libdeflate_compressor *c,
-				   const struct deflate_codes *codes)
+				   const struct deflate_codes *codes,
+				   const struct deflate_codes *used)
 {
-	unsigned i = codes->num_used_litlen_syms;
+	unsigned i = used->num_used_litlen_syms;
 	unsigned slot;
 
 	STATIC_ASSERT(MAX_LITLEN_CODEWORD_LEN +
@@ -1970,10 +1973,10 @@ deflate_compute_full_len_codewords(struct libdeflate_compressor *c,
 	 * Length 258, the last slot's, is also in the range of the slot before
 	 * it, so the slots go in increasing order.
 	 */
-	while (i > 0 && codes->used_litlen_syms[i - 1] >= DEFLATE_FIRST_LEN_SYM)
+	while (i > 0 && used->used_litlen_syms[i - 1] >= DEFLATE_FIRST_LEN_SYM)
 		i--;
-	for (; i < codes->num_used_litlen_syms &&
-	       (slot = codes->used_litlen_syms[i] - DEFLATE_FIRST_LEN_SYM) <
+	for (; i < used->num_used_litlen_syms &&
+	       (slot = used->used_litlen_syms[i] - DEFLATE_FIRST_LEN_SYM) <
 			ARRAY_LEN(deflate_length_slot_base); i++) {
 		unsigned litlen_sym = DEFLATE_FIRST_LEN_SYM + slot;
 		u32 codeword = codes->codewords.litlen[litlen_sym];
@@ -2562,7 +2565,7 @@ deflate_flush_block(struct libdeflate_compressor *c,
 
 	/* Output the literals and matches for a dynamic or static block. */
 	ASSERT(bitcount <= 7);
-	deflate_compute_full_len_codewords(c, codes);
+	deflate_compute_full_len_codewords(c, codes, &c->codes);
 	if (c->tok_end != NULL)
 		deflate_fill_runs(c, block_begin);
 	if (c->tok_end != NULL) {
@@ -2586,8 +2589,8 @@ deflate_flush_block(struct libdeflate_compressor *c,
 		 * symbols: it is empty when fewer than two are used, yet one or
 		 * two then have codewords.)
 		 */
-		for (i = 0; i < codes->num_used_litlen_syms &&
-			    (sym = codes->used_litlen_syms[i]) <
+		for (i = 0; i < c->codes.num_used_litlen_syms &&
+			    (sym = c->codes.used_litlen_syms[i]) <
 				DEFLATE_NUM_LITERALS; i++)
 			deflate_set_tok_entry(&TOK_TABLE(c)[sym],
 					      codes->codewords.litlen[sym],
