@@ -1,0 +1,28 @@
+# r8_time plan: PR 499 (cold min-match-len and rebase helpers NOINLINE).
+# m0 = ff712dd (upstream master), f1 = a8d5e3c (the PR).  Whole 2 MiB files
+# at every level that the change touches, gcc and clang at -O2 (CMake's
+# Release flags) on x86_64 and arm64; -O3 on x86_64 (the PR's other
+# configuration); 4 KiB chunks for small inputs.
+seedbase 61001
+series 1
+timeout 120
+
+# 1. Levels 1-9, whole files.
+group lo    ubuntu-24.04     g2 6 12 real 1:0:3:3 2:0:3:2 3:0:3:2 4:0:3:2 5:0:3:2 6:0:3:2 7:0:3:2 8:0:3:1 9:0:3:1
+group lo    ubuntu-24.04     c2 6 12 real 1:0:3:3 2:0:3:2 3:0:3:2 4:0:3:2 5:0:3:2 6:0:3:2 7:0:3:2 8:0:3:1 9:0:3:1
+group lo    ubuntu-24.04-arm g2 3 16 real 1:0:3:3 2:0:3:2 3:0:3:2 4:0:3:2 5:0:3:2 6:0:3:2 7:0:3:2 8:0:3:1 9:0:3:1
+group lo    ubuntu-24.04-arm c2 3 16 real 1:0:3:3 2:0:3:2 3:0:3:2 4:0:3:2 5:0:3:2 6:0:3:2 7:0:3:2 8:0:3:1 9:0:3:1
+
+# 2. Levels 10-12, whole files.
+group hi    ubuntu-24.04     g2 4 12 real 10:0:3:1 11:0:2:1 12:0:2:1
+group hi    ubuntu-24.04     c2 4 12 real 10:0:3:1 11:0:2:1 12:0:2:1
+group hi    ubuntu-24.04-arm g2 2 16 real 10:0:3:1 11:0:2:1 12:0:2:1
+group hi    ubuntu-24.04-arm c2 2 16 real 10:0:3:1 11:0:2:1 12:0:2:1
+
+# 3. -O3, x86_64.
+group o3    ubuntu-24.04     g3 4 12 real 1:0:3:3 3:0:3:2 6:0:3:2 9:0:3:1 10:0:3:1
+group o3    ubuntu-24.04     c3 4 12 real 1:0:3:3 3:0:3:2 6:0:3:2 9:0:3:1 10:0:3:1
+
+# 4. Small inputs: 4 KiB chunks (no window slides).
+group small ubuntu-24.04     g2 2 16 real 1:4096:3:2 6:4096:3:2 9:4096:3:2
+group small ubuntu-24.04     c2 2 16 real 1:4096:3:2 6:4096:3:2 9:4096:3:2
