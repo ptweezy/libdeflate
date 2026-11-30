@@ -3419,16 +3419,19 @@ deflate_compress_none(const u8 *in, size_t in_nbytes,
 
 /*
  * For gcc in the level-1 loop: GCC_OPAQUE() hides where a value came from,
- * which stops some needless copies and recomputations (see each use), and
- * fast_sym_t is as wide as an index, which saves widening.  clang keeps u32, as
- * it is slower with size_t.
+ * which stops some needless copies and recomputations (see each use).
+ * fast_sym_t is as wide as an index, which saves widening; but clang outside
+ * arm64 keeps u32, as it is slower with size_t.
  */
 #if defined(__GNUC__) && !defined(__clang__)
 #  define GCC_OPAQUE(x)	__asm__("" : "+r" (x))
-typedef size_t fast_sym_t;
 #else
 #  define GCC_OPAQUE(x)	((void)0)
+#endif
+#if defined(__clang__) && !defined(ARCH_ARM64)
 typedef u32 fast_sym_t;
+#else
+typedef size_t fast_sym_t;
 #endif
 
 /*
@@ -3600,11 +3603,11 @@ do {									\
 			fast_sym_t lit0, lit1, len;
 			unsigned n;
 
-#ifdef __clang__
+#if defined(__clang__) && !defined(ARCH_ARM64)
 			/*
 			 * (Hides 'c' from clang, which otherwise keeps separate
 			 * addresses for the table and the frequencies and
-			 * spills one of them.)
+			 * spills one of them.  arm64 has the registers.)
 			 */
 			__asm__("" : "+r" (c));
 #endif
