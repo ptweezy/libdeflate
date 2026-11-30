@@ -85,6 +85,7 @@ static const struct cpu_feature x86_cpu_feature_table[] = {
 	{X86_CPU_FEATURE_AVX512VNNI,	"avx512_vnni"},
 	{X86_CPU_FEATURE_AVXVNNI,	"avx_vnni"},
 	{X86_CPU_FEATURE_MLSD,		"mlsd"},
+	{X86_CPU_FEATURE_GATHER,	"gather"},
 };
 
 LIBDEFLATE_ATOMIC(u32) libdeflate_x86_cpu_features = 0;
@@ -243,8 +244,12 @@ void libdeflate_init_x86_cpu_features(void)
 
 	/* EAX=7, ECX=1: Extended Features */
 	cpuid(7, 1, &a, &b, &c, &d);
-	if ((a & (1 << 4)) && ((xcr0 & 0x6) == 0x6))
+	if ((a & (1 << 4)) && ((xcr0 & 0x6) == 0x6)) {
 		features |= X86_CPU_FEATURE_AVXVNNI;
+		/* See X86_CPU_FEATURE_GATHER. */
+		if (memcmp(manufacturer, "GenuineIntel", 12) == 0)
+			features |= X86_CPU_FEATURE_GATHER;
+	}
 
 out:
 	disable_cpu_features_for_testing(&features, x86_cpu_feature_table,
