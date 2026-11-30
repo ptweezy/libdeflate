@@ -145,8 +145,9 @@
  * For deflate_write_tokens_avx2(): its lookups run TOK_AHEAD groups of 8 tokens
  * ahead, into TOK_AREAS sets of 16 words used in turn (a power of 2 greater
  * than TOK_AHEAD).  TOK_SCRATCH words before the table hold those sets and 24
- * more.  TOK_PAD tokens follow a block's last: the end-of-block symbol and
- * empty ones (deflate_write_tokens_avx512() does sixteen at a time).
+ * more.  Up to TOK_PAD tokens follow a block's last: the end-of-block symbol
+ * and empty ones, 8 in all for deflate_write_tokens_avx2() and 16 for
+ * deflate_write_tokens_avx512(), which does sixteen at a time.
  */
 #define TOK_AHEAD	2
 #define TOK_AREAS	4
@@ -2900,8 +2901,9 @@ deflate_flush_block(struct libdeflate_compressor *c,
 				codes->codewords.litlen[DEFLATE_END_OF_BLOCK],
 				codes->lens.litlen[DEFLATE_END_OF_BLOCK], 0);
 			put_unaligned_le32(TOK_ONE(TOK_EOB), tok_end);
+			STATIC_ASSERT(TOK_PAD == 8 * 2);
 			NO_UNROLL_LOOP
-			for (i = 1; i < TOK_PAD; i++)
+			for (i = 1; i < 8U * c->tok_vector; i++)
 				put_unaligned_le32(TOK_ONE(TOK_NONE),
 						   tok_end + 4 * i);
 			os->bitbuf = bitbuf;
