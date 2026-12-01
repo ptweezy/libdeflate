@@ -1,0 +1,126 @@
+name: r13-msvc
+# Test-only: interleaved MSVC timing of fixed commits on hosted Windows
+# runners (scripts/r8_time/msab.py): the level 1 series below HEAD.  Not for
+# upstream.
+on:
+  push:
+    branches: ['r13-msvc*']
+permissions:
+  contents: read
+concurrency:
+  group: r13-msvc-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  # name ref pairs: HEAD is the test-only commit; master = upstream master
+  # ff712dd (HEAD~15), pr = PR 501's head (HEAD~2), fix = pr + bsf64() and
+  # bsr64() with 32-bit scans when there is no 64-bit one (HEAD~1).
+  # The library is built with CMake, as a user builds it (Release = /O2),
+  # and msbench is linked against the static library.
+  REFS: master HEAD~15 pr HEAD~2 fix HEAD~1
+  NAMES: master,pr,fix
+  EXPECT: master:x,pr:x,fix:x
+  PAIRS: master:pr,pr:fix,master:fix
+  # The PR changes level 1's output on purpose: at level 1 the outputs are
+  # checked to be the same within these groups only (msab.py)
+  MSAB_L1_GROUPS: master;pr,fix
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v6
+    - name: Inputs
+      run: |
+        bash scripts/r8_time/inputs.sh "$RUNNER_TEMP/r8in"
+        # s256: the first 256 KiB of each real slice (the /O1 whole-input cells)
+        mkdir -p "$RUNNER_TEMP/r8in/s256"
+        for f in "$RUNNER_TEMP"/r8in/real/*; do
+          head -c 262144 "$f" > "$RUNNER_TEMP/r8in/s256/$(basename "$f")"
+        done
+    - uses: actions/upload-artifact@v7
+      with:
+        name: r13-inputs
+        path: ${{ runner.temp }}/r8in
+        retention-days: 3
+        compression-level: 1
+  time:
+    needs: prep
+    strategy:
+      fail-fast: false
+      matrix:
+        # real: CMake Release (/O2) on the 2 MiB files.
+        # Win32 (x86) is where the change applies; x64 and arm64 check
+        # that nothing else moved (their code doesn't change).
+        include:
+          - {arch: x86, set: real, shard: 1, runner: windows-2025}
+          - {arch: x86, set: real, shard: 2, runner: windows-2025}
+          - {arch: x86, set: real, shard: 3, runner: windows-2025}
+          - {arch: x86, set: real, shard: 4, runner: windows-2025}
+          - {arch: x86, set: real, shard: 5, runner: windows-2025}
+          - {arch: x86, set: real, shard: 6, runner: windows-2025}
+          - {arch: x64, set: real, shard: 1, runner: windows-2025}
+          - {arch: x64, set: real, shard: 2, runner: windows-2025}
+          - {arch: arm64, set: real, shard: 1, runner: windows-11-arm}
+    name: ${{ matrix.arch }}-${{ matrix.set }}-${{ matrix.shard }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        fetch-depth: 24
+    - uses: actions/download-artifact@v8
+      with:
+        name: r13-inputs
+        path: ${{ runner.temp }}/r8in
+    - name: Build
+      shell: cmd
+      env:
+        MSB_CONFIG: ${{ startsWith(matrix.set, 'o1') && 'MinSizeRel' || 'Release' }}
+      run: call scripts\r8_time\msbuildcm.bat ${{ matrix.arch }} "%RUNNER_TEMP%\msb" %REFS%
+    - name: Time
+      shell: bash
+      env:
+        MSB_CPU: 2
+        MSAB_FRESH: 1
+        SET: ${{ matrix.set }}
+      run: |
+        IN=$(cygpath -m "$RUNNER_TEMP/r8in")
+        BIN=$(cygpath -m "$RUNNER_TEMP/msb")
+        mkdir -p res
+        powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name; (Get-CimInstance Win32_Processor).NumberOfLogicalProcessors" | tr '\r\n' '  ' > res/cpu.txt
+        cat res/cpu.txt; echo
+        python scripts/r8_time/mslayout.py "$BIN" "$EXPECT" | tee res/layout.txt
+        test "${PIPESTATUS[0]}" = 0
+        cp "$BIN"/*.map "$BIN"/*.buildlog res/
+        if [ "${{ matrix.shard }}" = 1 ]; then cp "$BIN"/*.dis res/; fi
+        case $SET in
+        real)  FILES="$IN/real/*"; CFGS=1:0,1:4096,1:1024,1:64 ;;
+        o1)    FILES="$IN/s256/*"; CFGS=10:0,12:0 ;;
+        esac
+        python scripts/r8_time/msab.py "$BIN" 16 3 res/res.tsv "$NAMES" "$CFGS" -- $FILES
+    - uses: actions/upload-artifact@v7
+      if: always()
+      with:
+        name: r13-msvc-${{ matrix.arch }}-${{ matrix.set }}-${{ matrix.shard }}
+        path: res
+        if-no-files-found: warn
+  aggregate:
+    needs: time
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v6
+    - uses: actions/download-artifact@v8
+      with:
+        pattern: r13-msvc-*
+        path: res
+    - name: Aggregate
+      run: |
+        python3 scripts/r8_time/msagg.py res "$PAIRS" | tee summary.md
+        cat summary.md >> "$GITHUB_STEP_SUMMARY"
+    - uses: actions/upload-artifact@v7
+      if: always()
+      with:
+        name: r13-msvc-summary
+        path: summary.md

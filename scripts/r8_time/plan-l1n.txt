@@ -1,0 +1,18 @@
+# r8_time plan: patch 7's cost of about 0.15% at 1 KiB on AMD (every EPYC
+# cell of l1k and l1l), and two fixes.  f1 = the final series (as of 13:59),
+# f2 = f1 + patch 7 (final; machine code of l1l's f4), f3 = f2 writing
+# 8 * tok_vector padding tokens (16 only for the AVX-512 writer), f4 = f2
+# writing the 16 padding tokens as eight 8-byte stores (plain C, no loop).
+# Same output for f1-f4.  clang 17 builds the AVX-512 code (18 doesn't).
+seedbase 90001
+series 4
+timeout 90
+ltopts --hash-per-tree
+# 1 KiB and 4 KiB blocks with each compiler.  Shards land on random CPU
+# models (EPYC and Xeon), hence four each.
+group l1s   ubuntu-24.04     g13 4 24 real 1:1024:3:3 1:4096:3:3
+group l1s   ubuntu-24.04     g14 4 24 real 1:1024:3:3 1:4096:3:3
+group l1s   ubuntu-24.04     c17 4 24 real 1:1024:3:3 1:4096:3:3
+# Whole files, as a check.
+group l1    ubuntu-24.04     g13 1 24 real 1:0:3:5
+group l1    ubuntu-24.04     c17 1 24 real 1:0:3:5
