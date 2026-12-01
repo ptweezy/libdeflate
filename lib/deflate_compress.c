@@ -3734,7 +3734,7 @@ deflate_optimize_and_flush_block(struct libdeflate_compressor *c,
 	 * if the block is small.  So, if the block is sufficiently small, find
 	 * the optimal static block solution and remember its cost.
 	 */
-	if (block_length <= c->p.n.max_len_to_optimize_static_block) {
+	if (block_length <= MAX(c->p.n.max_len_to_optimize_static_block, 128)) {
 		/* Save c->p.n.costs temporarily. */
 		c->p.n.costs_saved = c->p.n.costs;
 
@@ -3742,6 +3742,15 @@ deflate_optimize_and_flush_block(struct libdeflate_compressor *c,
 		static_cost = deflate_find_min_cost_path(c, block_length,
 							 cache_ptr) / BIT_COST;
 		static_cost += 7; /* for the end-of-block symbol */
+
+		/* Past the level's limit, the block is tiny: skip dynamic codes. */
+		if (block_length > c->p.n.max_len_to_optimize_static_block &&
+		    static_cost <= only_lits_cost) {
+			*used_only_literals = false;
+			deflate_flush_block(c, os, block_begin, block_length,
+					    NULL, is_final_block);
+			return;
+		}
 
 		/* Restore c->p.n.costs. */
 		c->p.n.costs = c->p.n.costs_saved;
