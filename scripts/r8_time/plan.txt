@@ -1,0 +1,14 @@
+# r8_time plan: confirmation of patch 8 (the AVX-512 token writer, final) on
+# the new base, PR 501 at 0b450e8.  f1 = the series as PR 501, f2 = f1 +
+# patch 8.  Same output.  Do CPUs without the writer still see no change,
+# and what does the writer give on this base?  clang 17 builds the AVX-512
+# code (18 doesn't).  The ISA-L job puts f1 and f2 next to ISA-L -1.
+seedbase 96001
+series 2
+timeout 90
+ltopts --hash-per-tree
+group l1k   ubuntu-24.04     g14 4 24 real 1:1024:3:3
+group l1k   ubuntu-24.04     g13 3 24 real 1:1024:3:3
+group l1k   ubuntu-24.04     c17 3 24 real 1:1024:3:3
+group l1w   ubuntu-24.04     g13 2 24 real 1:0:3:5
+group l1f   ubuntu-24.04     g14 2 24 real 1:4096:3:3

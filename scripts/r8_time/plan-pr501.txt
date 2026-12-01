@@ -1,0 +1,21 @@
+# r8_time plan: PR 501 as it is (new-level1 51f3105), each of its six level 1
+# commits against the one before.  m0 = upstream master ff712dd + #478's 7
+# commits (HEAD~7), f1 = static-code fill, f2 = Huffman tree build, f3 = the
+# new level 1 (changes the output), f4 = gathers, f5 = small inputs, f6 =
+# rep stosq.  The ISA-L job puts master, master + #478 and the PR next to
+# ISA-L -1; the mac job does master against the PR.  gcc 13 and clang 18
+# (the runner images' defaults) on x86-64 and Arm.
+seedbase 91001
+series 6
+timeout 90
+ltopts --hash-per-tree
+# Whole 2 MiB files.  x86-64 shards land on random CPU models, hence four.
+group l1w   ubuntu-24.04     g13 4 24 real 1:0:3:5
+group l1w   ubuntu-24.04     c18 4 24 real 1:0:3:5
+group l1aw  ubuntu-24.04-arm g13 2 16 real 1:0:3:5
+group l1aw  ubuntu-24.04-arm c18 2 16 real 1:0:3:5
+# Blocks of 4 KiB, 1 KiB and 64 bytes.
+group l1b   ubuntu-24.04     g13 4 24 real 1:4096:3:3 1:1024:3:3 1:64:3:3
+group l1b   ubuntu-24.04     c18 4 24 real 1:4096:3:3 1:1024:3:3 1:64:3:3
+group l1ab  ubuntu-24.04-arm g13 2 16 real 1:4096:3:3 1:1024:3:3 1:64:3:3
+group l1ab  ubuntu-24.04-arm c18 2 16 real 1:4096:3:3 1:1024:3:3 1:64:3:3

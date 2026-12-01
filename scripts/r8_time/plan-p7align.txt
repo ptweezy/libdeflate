@@ -1,0 +1,20 @@
+# r8_time plan: patch 7's remaining cost, read-only data alignment.  Patch 7
+# adds 48 bytes of rodata, which moves deflate_tail_shuffle (31 bytes, read
+# 16 at a time by the AVX2 writer at offsets 0-15) from 0 to 48 mod 64 with
+# gcc 14/15, so most of those loads cross a cache line.  f1 = the series as
+# PR 501 (clean 17:49), f2 = f1 + patch 7 (final), f3 = f2 with the table
+# aligned to 32 bytes, f4 = f1 with the table aligned to 32 bytes (whether
+# the PR itself should align it).  Same output for f1-f4.  The shards save
+# the tables' addresses mod 64 (rodata-align.txt).  clang 17 builds the
+# AVX-512 code (18 doesn't).
+seedbase 93001
+series 4
+timeout 90
+ltopts --hash-per-tree
+# gcc 13 on whole files, where the EPYC 7763 showed -0.14% twice.
+group l1w   ubuntu-24.04     g13 4 24 real 1:0:3:5
+# gcc 14 at 1 KiB and 4 KiB (EPYC 7763 / Xeon 8573C if they land; the
+# writer's Xeons as a check).
+group l1s   ubuntu-24.04     g14 5 24 real 1:1024:3:3 1:4096:3:3
+# clang 17, whole files and 1 KiB.
+group l1c   ubuntu-24.04     c17 3 24 real 1:0:3:5 1:1024:3:3
