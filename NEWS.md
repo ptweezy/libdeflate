@@ -23,8 +23,9 @@
 
   ARM64 got much faster as well.
 
-  The compressed output remains the same.  Compression speed at levels 1-4 did
-  not change significantly (but decompression got faster regardless of level).
+  Except at level 1, the compressed output remains the same.  Compression speed
+  at levels 2-4 did not change significantly (but decompression got faster
+  regardless of level).
 
   As a tradeoff, memory usage has increased a bit: each compressor at levels 5-9
   is now about 30% larger in 64-bit builds (increased from 652 KiB to 844 KiB),
@@ -33,6 +34,12 @@
 
   Thanks to Parker Loflin for several of these optimizations, including the
   large compression speed improvements at levels 5-9.
+
+* Compression at level 1 is now much faster, as it uses a new compressor: about
+  2.1-2.8 times as fast on large inputs (1.6-1.9 times in 32-bit builds), and
+  1.5-5.3 times as fast on inputs of 64 bytes to 4 KiB, depending on the
+  platform.  As a trade-off, the output at level 1 is about 4.4% larger.  The
+  level 1 compressor uses less memory, and the others use 1 KiB more.
 
 * The library now uses C11 atomics (when supported by the compiler) to avoid
   ThreadSanitizer warnings during CPU feature detection and dynamic dispatch.

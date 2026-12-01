@@ -55,6 +55,13 @@
  * ../decompress_multilane.h) is faster than the fastloop alone.
  */
 #define X86_CPU_FEATURE_MLSD		(1 << 11)
+/*
+ * GATHER indicates a CPU with fast AVX2 gathers: an Intel CPU from Alder Lake
+ * or Sapphire Rapids on, the first to have AVX-VNNI.  On earlier Intel CPUs,
+ * the "Downfall" mitigation makes gathers slow, and on AMD CPUs, gathers are
+ * microcoded.
+ */
+#define X86_CPU_FEATURE_GATHER		(1 << 12)
 
 #if defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)
 /* Runtime x86 CPU feature detection is supported. */
