@@ -164,6 +164,8 @@ if(UNIX AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
             check_assembler_support(AVX512VNNI "vpdpbusd %zmm0, %zmm0, %zmm0")
             # Set LIBDEFLATE_ASSEMBLER_DOES_NOT_SUPPORT_VPCLMULQDQ if needed.
             check_assembler_support(VPCLMULQDQ "vpclmulqdq $0, %zmm0, %zmm0, %zmm0")
+            # Set LIBDEFLATE_ASSEMBLER_DOES_NOT_SUPPORT_AVX512VBMI2 if needed.
+            check_assembler_support(AVX512VBMI2 "vpcompressb %zmm0, %zmm1{%k1}")
         endif()
         if(${CMAKE_C_COMPILER_VERSION} VERSION_GREATER_EQUAL 12.1)
             # Set LIBDEFLATE_ASSEMBLER_DOES_NOT_SUPPORT_AVX_VNNI if needed.

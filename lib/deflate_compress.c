@@ -147,16 +147,19 @@
  * TOK_AREAS sets of 16 words, used in turn (a power of 2 greater than
  * TOK_AHEAD).  The TOK_SCRATCH words before the table hold those sets and 24
  * more.  A block's tokens are followed by TOK_PAD more: the end-of-block token
- * and 7 empty ones.
+ * and empty ones (deflate_write_tokens_avx512() does sixteen at a time).
  */
 #define TOK_AHEAD	2
 #define TOK_AREAS	4
 #define TOK_SCRATCH	(16 * TOK_AREAS + 24)
-#define TOK_PAD		8
+#define TOK_PAD		16
 
-/* The most tokens a block can need: one per 2 bytes, plus slack */
+/*
+ * The most tokens a block can need: one per 2 bytes, plus slack.  (A block
+ * uses only a few more; the slack and TOK_PAD come to 520 tokens.)
+ */
 #define FAST_TOKENS_MAX	((FAST_SOFT_MAX_BLOCK_LENGTH + MIN_BLOCK_LENGTH + \
-			  DEFLATE_MAX_MATCH_LEN) / 2 + 512)
+			  DEFLATE_MAX_MATCH_LEN) / 2 + 520 - TOK_PAD)
 
 /*
  * These are the maximum codeword lengths, in bits, the compressor will use for
@@ -617,11 +620,14 @@ struct libdeflate_compressor {
 	/* The current block's tokens, or tok_end == NULL if it has none */
 	u8 *tok_begin, *tok_end;
 	/*
-	 * For deflate_write_tokens_avx2(): whether the CPU supports it, whether
-	 * to gather, and whether to use it for the block being flushed.  The
-	 * last is a field because deflate_flush_block() has no spare register.
+	 * Whether the CPU supports deflate_write_tokens_avx2(), whether to
+	 * gather, and whether it supports deflate_write_tokens_avx512(); and
+	 * which of them to use for the block being flushed: 0 neither, 1 AVX2,
+	 * 2 AVX-512.  The last is a field because deflate_flush_block() has no
+	 * spare register.
 	 */
-	bool tok_avx2, tok_gather, tok_vector;
+	bool tok_avx2, tok_gather, tok_avx512;
+	u8 tok_vector;
 
 	/* Temporary space for block flushing */
 	union {
@@ -2208,9 +2214,14 @@ deflate_flush_block(struct libdeflate_compressor *c,
 	}
 #ifdef deflate_write_tokens_avx2
 	/* deflate_write_tokens_avx2() needs 32 bytes of room after the block */
-	c->tok_vector = c->tok_avx2 &&
-			DIV_ROUND_UP(bitcount + best_cost, 8) + 32 <=
-			(size_t)(os->end - out_next);
+	c->tok_vector = 0;
+	if (c->tok_avx2) {
+		const size_t room = (size_t)(os->end - out_next) -
+				    DIV_ROUND_UP(bitcount + best_cost, 8);
+
+		/* (The AVX-512 one needs 64 bytes of room.) */
+		c->tok_vector = (room >= 32) + (c->tok_avx512 && room >= 64);
+	}
 #endif
 	/*
 	 * Else, now we know that the block fits, so no further bounds checks on
@@ -2372,15 +2383,25 @@ deflate_flush_block(struct libdeflate_compressor *c,
 		deflate_set_tok_entry(&TOK_TABLE(c)[TOK_NONE], 0, 0, 0);
 #ifdef deflate_write_tokens_avx2
 		if (c->tok_vector) {
-			put_unaligned_le32(TOK_ONE(TOK_EOB), tok_end);
-			/* Otherwise, clang vectorizes it with masks. */
-			NO_VECTORIZE_LOOP
-			for (i = 1; i < 8; i++)
-				put_unaligned_le32(TOK_ONE(TOK_NONE),
-						   tok_end + 4 * i);
+			/* The end-of-block token, then empty ones: 16 in all */
+			STATIC_ASSERT(TOK_PAD == 16);
+			put_unaligned_le64(TOK_ONE(TOK_EOB) |
+					   ((u64)TOK_ONE(TOK_NONE) << 32),
+					   tok_end);
+			for (i = 8; i < 4 * TOK_PAD; i += 8)
+				put_unaligned_le64(TOK_ONE(TOK_NONE) *
+						   (((u64)1 << 32) + 1),
+						   &tok_end[i]);
 			os->bitbuf = bitbuf;
 			os->bitcount = bitcount;
 			os->next = out_next;
+#ifdef deflate_write_tokens_avx512
+			if (c->tok_vector > 1) {
+				deflate_write_tokens_avx512(TOK_TABLE(c), tok,
+							    tok_end, os);
+				return;
+			}
+#endif
 			deflate_write_tokens_avx2(TOK_TABLE(c), tok, tok_end,
 						  os, c->tok_gather);
 			return;
@@ -5027,6 +5048,15 @@ libdeflate_alloc_compressor_ex(int compression_level,
 
 		c->tok_avx2 = HAVE_AVX2(features);
 		c->tok_gather = features & X86_CPU_FEATURE_GATHER;
+#  ifdef deflate_write_tokens_avx512
+		c->tok_avx512 = c->tok_gather &&
+				(features & X86_CPU_FEATURE_ZMM) &&
+				HAVE_AVX512BW(features) &&
+				HAVE_AVX512VL(features) &&
+				HAVE_AVX512VBMI2(features);
+#  else
+		c->tok_avx512 = false;
+#  endif
 	}
 #endif
 
