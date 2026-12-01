@@ -153,9 +153,12 @@
 #define TOK_SCRATCH	(16 * TOK_AREAS + 24)
 #define TOK_PAD		16
 
-/* The most tokens a block can need: about one per 2 bytes, plus slack */
+/*
+ * The most tokens a block can need: about one per 2 bytes, plus slack.  (A
+ * block uses only a few more; the slack and TOK_PAD come to 520 tokens.)
+ */
 #define FAST_TOKENS_MAX	((FAST_SOFT_MAX_BLOCK_LENGTH + MIN_BLOCK_LENGTH + \
-			  DEFLATE_MAX_MATCH_LEN) / 2 + 512)
+			  DEFLATE_MAX_MATCH_LEN) / 2 + 520 - TOK_PAD)
 
 /*
  * These are the maximum codeword lengths, in bits, the compressor will use for
