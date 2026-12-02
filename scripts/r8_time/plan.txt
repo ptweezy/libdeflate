@@ -1,0 +1,16 @@
+# r8_time plan: level 10 uses the static codes for tiny blocks.  m0 =
+# upstream master d168ceb (HEAD~2), f1 = the commit (HEAD~1; it changes
+# level 10's output for inputs of up to 128 bytes only).  Level 10 at 256
+# bytes, 333 bytes, 4 KiB and on whole 128 KiB inputs, levels 11 and 12, and
+# levels 1 and 6 on whole files run no changed path: controls.  gcc 13 and
+# clang 18, x86-64 and Arm.
+seedbase 100001
+series 1
+timeout 90
+ltopts --hash-per-tree
+group tiny  ubuntu-24.04     g13 3 16 s128 10:64:3:3 10:128:3:3 10:256:3:2 10:333:3:2 10:4096:3:2 10:0:3:2 11:64:3:2 12:64:3:2
+group tiny  ubuntu-24.04     c18 3 16 s128 10:64:3:3 10:128:3:3 10:256:3:2 10:333:3:2 10:4096:3:2 10:0:3:2 11:64:3:2 12:64:3:2
+group tinya ubuntu-24.04-arm g13 2 16 s128 10:64:3:3 10:128:3:3 10:256:3:2 10:333:3:2 10:4096:3:2 10:0:3:2 11:64:3:2 12:64:3:2
+group tinya ubuntu-24.04-arm c18 2 16 s128 10:64:3:3 10:128:3:3 10:256:3:2 10:333:3:2 10:4096:3:2 10:0:3:2 11:64:3:2 12:64:3:2
+group ctl   ubuntu-24.04     g13 1 16 real 6:0:3:2 1:0:3:3
+group ctl   ubuntu-24.04     c18 1 16 real 6:0:3:2 1:0:3:3
